@@ -59,4 +59,5 @@ harness = false
 default = ["alloc", "pkcs8"]
 alloc = ["pkcs8?/alloc"]
 pkcs8 = ["dep:const-oid", "dep:pkcs8"]
+hazmat = []
 zeroize = ["dep:zeroize", "hybrid-array/zeroize"]
