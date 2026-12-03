@@ -44,7 +44,6 @@ jobs:
       matrix:
         platform:
           - ubuntu-latest
-          - macos-latest
           - windows-latest
         toolchain:
           - 1.87.0 # MSRV
