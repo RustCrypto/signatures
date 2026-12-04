@@ -1,4 +1,4 @@
-#![cfg(feature = "alloc")]
+#![cfg(all(feature = "pkcs8", feature = "alloc"))]
 
 use hex_literal::hex;
 use pkcs8::{

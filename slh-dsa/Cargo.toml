@@ -16,12 +16,10 @@ keywords = ["crypto", "signature"]
 exclude = ["tests"]
 
 [dependencies]
-const-oid = { version = "0.10", features = ["db"] }
 ctutils.workspace = true
 digest = "0.11"
 hmac = "0.13"
 hybrid-array = { version = "0.4", features = ["ctutils", "extra-sizes"] }
-pkcs8 = { version = "0.11", default-features = false }
 rand_core = "0.10"
 sha2 = { version = "0.11", default-features = false }
 shake = { version = "0.1", default-features = false }
@@ -30,6 +28,8 @@ typenum = { version = "1.20", features = ["const-generics"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 
 # optional dependencies
+const-oid = { version = "0.10", features = ["db"], optional = true }
+pkcs8 = { version = "0.11", default-features = false, optional = true }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
 [dev-dependencies]
@@ -56,5 +56,6 @@ harness = false
 
 [features]
 alloc = []
-default = ["alloc", "pkcs8/alloc"]
+default = ["alloc", "pkcs8/alloc", "pkcs8"]
+pkcs8 = ["dep:const-oid", "dep:pkcs8"]
 zeroize = ["dep:zeroize", "hybrid-array/zeroize"]
