@@ -77,6 +77,7 @@ pub trait ParameterSet: ForsParams + SigningKeyLen + VerifyingKeyLen + Signature
     const NAME: &'static str;
 
     /// Associated OID with the Parameter
+    #[cfg(feature = "pkcs8")]
     const ALGORITHM_OID: pkcs8::ObjectIdentifier;
 }
 

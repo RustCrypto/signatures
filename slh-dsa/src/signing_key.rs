@@ -8,16 +8,18 @@ use ::signature::{
     rand_core::{CryptoRng, TryCryptoRng},
 };
 use hybrid_array::{Array, ArraySize};
-use pkcs8::{
-    der::AnyRef,
-    spki::{AlgorithmIdentifier, AssociatedAlgorithmIdentifier, SignatureAlgorithmIdentifier},
-};
 use typenum::{U, U16, U24, U32, Unsigned};
 
 #[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pkcs8")]
+use pkcs8::{
+    der::AnyRef,
+    spki::{AlgorithmIdentifier, AssociatedAlgorithmIdentifier, SignatureAlgorithmIdentifier},
+};
+
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 use pkcs8::{
     EncodePrivateKey,
     der::{self, asn1::OctetStringRef},
@@ -286,6 +288,7 @@ impl<P: ParameterSet> KeypairRef for SigningKey<P> {
     type VerifyingKey = VerifyingKey<P>;
 }
 
+#[cfg(feature = "pkcs8")]
 impl<P> TryFrom<pkcs8::PrivateKeyInfoRef<'_>> for SigningKey<P>
 where
     P: ParameterSet,
@@ -302,7 +305,7 @@ where
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 impl<P> EncodePrivateKey for SigningKey<P>
 where
     P: ParameterSet,
@@ -320,6 +323,7 @@ where
     }
 }
 
+#[cfg(feature = "pkcs8")]
 impl<P: ParameterSet> SignatureAlgorithmIdentifier for SigningKey<P> {
     type Params = AnyRef<'static>;
 

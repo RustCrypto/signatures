@@ -7,11 +7,13 @@ use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use ::signature::{Error, MultipartVerifier, Verifier};
 use hybrid_array::{Array, ArraySize};
-use pkcs8::{der, spki};
 use rand_core::CryptoRng;
 use typenum::{U, U16, U24, U32, Unsigned};
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pkcs8")]
+use pkcs8::{der, spki};
+
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 use pkcs8::EncodePublicKey;
 
 /// A trait specifying the length of a serialized verifying key for a given parameter set
@@ -193,7 +195,7 @@ impl<P: ParameterSet> MultipartVerifier<Signature<P>> for VerifyingKey<P> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 impl<P: ParameterSet> EncodePublicKey for VerifyingKey<P> {
     fn to_public_key_der(&self) -> pkcs8::spki::Result<der::Document> {
         let algorithm_identifier = pkcs8::AlgorithmIdentifierRef {
@@ -212,6 +214,7 @@ impl<P: ParameterSet> EncodePublicKey for VerifyingKey<P> {
     }
 }
 
+#[cfg(feature = "pkcs8")]
 impl<P: ParameterSet> TryFrom<pkcs8::SubjectPublicKeyInfoRef<'_>> for VerifyingKey<P> {
     type Error = spki::Error;
 
