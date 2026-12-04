@@ -349,7 +349,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
 
 #[cfg(test)]
 #[allow(clippy::integer_division_remainder_used, reason = "tests")]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use crate::{MlDsa44, MlDsa65, ParameterSet};
@@ -516,6 +516,62 @@ mod test {
             let (decomp_high, decomp_low) = elem.decompose::<Mod>();
             assert_eq!(elem.high_bits::<Mod>(), decomp_high);
             assert_eq!(elem.low_bits::<Mod>(), decomp_low);
+        }
+    }
+
+    const Q: i64 = 8_380_417;
+
+    fn elem(x: i64) -> Elem {
+        Elem::new(u32::try_from(x.rem_euclid(Q)).unwrap())
+    }
+
+    fn spec_mod_plus_minus(x: i64, m: i64) -> i64 {
+        let r = x.rem_euclid(m);
+        if r > m / 2 { r - m } else { r }
+    }
+
+    pub(crate) fn spec_decompose(r: i64, two_gamma2: i64) -> (i64, i64) {
+        let r0 = spec_mod_plus_minus(r, two_gamma2);
+        if r - r0 == Q - 1 {
+            (0, r0 - 1)
+        } else {
+            ((r - r0) / two_gamma2, r0)
+        }
+    }
+
+    fn mod_plus_minus_matches_fips204<M: Unsigned>() {
+        for x in 0..Q {
+            let expected = elem(spec_mod_plus_minus(x, M::I64));
+            assert_eq!(elem(x).mod_plus_minus::<M>(), expected, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn mod_plus_minus_matches_fips204_for_every_field_element() {
+        mod_plus_minus_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        mod_plus_minus_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+        mod_plus_minus_matches_fips204::<Shleft<U1, U13>>();
+    }
+
+    fn decompose_matches_fips204<M: Unsigned>() {
+        for x in 0..Q {
+            let (r1, r0) = spec_decompose(x, M::I64);
+            assert_eq!(elem(x).decompose::<M>(), (elem(r1), elem(r0)), "x = {x}");
+        }
+    }
+
+    #[test]
+    fn decompose_matches_fips204_for_every_field_element() {
+        decompose_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        decompose_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
+
+    #[test]
+    fn power2round_matches_fips204_for_every_field_element() {
+        for x in 0..Q {
+            let r0 = spec_mod_plus_minus(x, 1 << 13);
+            let expected = (elem((x - r0) >> 13), elem(r0));
+            assert_eq!(elem(x).power2round(), expected, "x = {x}");
         }
     }
 }

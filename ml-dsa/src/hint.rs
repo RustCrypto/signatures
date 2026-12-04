@@ -437,4 +437,55 @@ mod test {
         test::<MlDsa44>();
         test::<MlDsa65>();
     }
+
+    fn spec_use_hint(h: bool, r: i64, two_gamma2: i64) -> i64 {
+        let m = (i64::from(BaseField::Q) - 1) / two_gamma2;
+        let (r1, r0) = crate::algebra::test::spec_decompose(r, two_gamma2);
+        match (h, r0 > 0) {
+            (true, true) => (r1 + 1).rem_euclid(m),
+            (true, false) => (r1 - 1).rem_euclid(m),
+            (false, _) => r1,
+        }
+    }
+
+    fn use_hint_matches_fips204<M: Unsigned>() {
+        for r in 0..BaseField::Q {
+            for h in [false, true] {
+                let expected = spec_use_hint(h, i64::from(r), M::I64);
+                let actual = use_hint::<M>(h, Elem::new(r));
+                assert_eq!(i64::from(actual.0), expected, "r = {r}, h = {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn use_hint_matches_fips204_for_every_field_element_and_hint() {
+        use_hint_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        use_hint_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
+
+    fn make_hint_agrees_with_use_hint<M: Unsigned>() {
+        let two_gamma2 = M::I64;
+        for r in (0..BaseField::Q).step_by(97) {
+            for z in [1, two_gamma2 / 2 - 1, two_gamma2 / 2] {
+                for z in [z, -z] {
+                    let z =
+                        Elem::new(u32::try_from(z.rem_euclid(i64::from(BaseField::Q))).unwrap());
+                    let r = Elem::new(r);
+                    let h = make_hint::<M>(z, r);
+                    assert_eq!(
+                        use_hint::<M>(h, r),
+                        (r + z).high_bits::<M>(),
+                        "r = {r:?}, z = {z:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hint_recovers_high_bits_of_the_shifted_value() {
+        make_hint_agrees_with_use_hint::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        make_hint_agrees_with_use_hint::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
 }
