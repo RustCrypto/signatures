@@ -35,6 +35,59 @@ fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
     result
 }
 
+/// SHA-256 initial hash value (FIPS 180-4, section 5.3.3).
+const SHA256_IV: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+
+/// Size of the compressed address `ADRSc`.
+const ADRSC_LEN: usize = 22;
+
+/// Computes `Trunc_n(SHA-256(PK.seed || toByte(0, 64 - n) || ADRSc || parts...))` given
+/// `midstate`, the SHA-256 chaining value after compressing the first 64-byte block
+/// `PK.seed || toByte(0, 64 - n)`.
+///
+/// `ADRSc || parts...` must fit in the second block together with the SHA-256 padding,
+/// i.e. be at most 55 bytes. This holds for `F`, `H` and `PRF` at security category 1
+/// (22 + 2 * 16 = 54 bytes). The second block is padded by hand and compressed directly,
+/// avoiding the overhead of cloning and finalizing a buffered `Sha256` per call.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn sha256_second_block<N: ArraySize>(
+    midstate: &[u32; 8],
+    adrs: &impl Address,
+    parts: &[&[u8]],
+) -> Array<u8, N> {
+    let mut block = [0u8; 64];
+    block[..ADRSC_LEN].copy_from_slice(&adrs.compressed());
+    let mut len = ADRSC_LEN;
+    for part in parts {
+        block[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    assert!(len <= 55, "input does not fit in a single SHA-256 block");
+    block[len] = 0x80;
+    // Total message length in bits: the 64-byte cached block plus this block's data.
+    let bit_len = u64::try_from((64 + len) * 8).expect("length fits in u64");
+    block[56..].copy_from_slice(&bit_len.to_be_bytes());
+
+    let mut state = *midstate;
+    sha2::block_api::compress256(&mut state, &[block]);
+
+    let mut out = Array::<u8, N>::default();
+    for (chunk, word) in out.chunks_mut(4).zip(state.iter()) {
+        chunk.copy_from_slice(&word.to_be_bytes()[..chunk.len()]);
+    }
+    out
+}
+
 /// Implementation of the component hash functions using SHA2 at Security Category 1
 ///
 /// Follows section 11.2 of FIPS-205
@@ -42,7 +95,11 @@ fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
 pub struct Sha2L1<N, M> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
+    /// Buffered hasher over `PK.seed || toByte(0, 64 - n)`, used for the multi-block `T_l`.
     cached_hasher: Sha256,
+    /// SHA-256 chaining value after compressing `PK.seed || toByte(0, 64 - n)`, used for
+    /// the single-block `F`, `H` and `PRF`.
+    midstate: [u32; 8],
 }
 
 impl<N: ArraySize, M: ArraySize> HashSuite for Sha2L1<N, M>
@@ -60,12 +117,18 @@ where
     type M = M;
 
     fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
+        // Pad with zeroes, according to section 11.2.1 of FIPS-205.
+        let mut first_block = [0u8; 64];
+        first_block[..N::USIZE].copy_from_slice(pk_seed.as_ref());
+        let mut midstate = SHA256_IV;
+        sha2::block_api::compress256(&mut midstate, &[first_block]);
+
         Self {
             _n: core::marker::PhantomData,
             _m: core::marker::PhantomData,
             cached_hasher: Sha256::new_with_prefix(pk_seed.as_ref())
-                // Pad with zeroes, according to section 11.2.1 of FIPS-205.
                 .chain_update(Array::<u8, Diff<U64, N>>::default()),
+            midstate,
         }
     }
 
@@ -104,13 +167,7 @@ where
     }
 
     fn prf_sk(&self, sk_seed: &SkSeed<Self::N>, adrs: &impl Address) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(sk_seed)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
+        sha256_second_block(&self.midstate, adrs, &[sk_seed.as_ref()])
     }
 
     fn t<L: ArraySize>(
@@ -130,24 +187,11 @@ where
         m1: &Array<u8, Self::N>,
         m2: &Array<u8, Self::N>,
     ) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(m1)
-            .chain_update(m2)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
+        sha256_second_block(&self.midstate, adrs, &[m1.as_slice(), m2.as_slice()])
     }
 
     fn f(&self, adrs: &impl Address, m: &Array<u8, Self::N>) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(m)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
+        sha256_second_block(&self.midstate, adrs, &[m.as_slice()])
     }
 }
 
