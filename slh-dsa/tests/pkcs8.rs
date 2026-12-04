@@ -1,7 +1,12 @@
 #![cfg(feature = "alloc")]
 
 use hex_literal::hex;
-use pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
+use pkcs8::{
+    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding,
+    PrivateKeyInfoRef,
+    der::{AnyRef, Encode},
+    spki::{self, SubjectPublicKeyInfoRef},
+};
 use slh_dsa::{Sha2_128s, SigningKey, VerifyingKey};
 use std::ops::Deref;
 
@@ -40,5 +45,28 @@ MDAwCwYJYIZIAWUDBAMUAyEAK4EJ7Hd8qk4fAkzPz5SX2ZGAUJKA9CVq8rB6+AKJ
 tJQ=
 -----END PUBLIC KEY-----
 "#
+    );
+}
+
+#[test]
+fn algorithm_identifier_parameters_rejected() {
+    let signing = SigningKey::<Sha2_128s>::try_from(&hex!("A2263BCA45860836523160049523D621677FAD90D51EB6067A327E0D1E64A5012B8109EC777CAA4E1F024CCFCF9497D99180509280F4256AF2B07AF80289B494")[..]).unwrap();
+
+    let sk_der = signing.to_pkcs8_der().unwrap();
+    let mut private_key_info = PrivateKeyInfoRef::try_from(sk_der.as_bytes()).unwrap();
+    private_key_info.algorithm.parameters = Some(AnyRef::NULL);
+    let der = private_key_info.to_der().unwrap();
+    assert_eq!(
+        SigningKey::<Sha2_128s>::from_pkcs8_der(&der).err(),
+        Some(pkcs8::Error::ParametersMalformed)
+    );
+
+    let pk_der = signing.as_ref().to_public_key_der().unwrap();
+    let mut spki = SubjectPublicKeyInfoRef::try_from(pk_der.as_bytes()).unwrap();
+    spki.algorithm.parameters = Some(AnyRef::NULL);
+    let der = spki.to_der().unwrap();
+    assert_eq!(
+        VerifyingKey::<Sha2_128s>::from_public_key_der(&der).err(),
+        Some(spki::Error::KeyMalformed)
     );
 }
