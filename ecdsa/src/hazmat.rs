@@ -15,7 +15,7 @@
 use crate::{EcdsaCurve, Error, RecoveryId, Result, Signature};
 use elliptic_curve::{
     CurveArithmetic, FieldBytes, NonZeroScalar, ProjectivePoint, Scalar,
-    bigint::{BitOps, Encoding},
+    bigint::Encoding,
     ff::PrimeField,
     group::{Curve as _, Group},
     ops::{Invert, MulByGeneratorVartime, Reduce},
@@ -163,7 +163,7 @@ where
 /// and then reducing it mod `n`.
 pub(crate) fn bytes2scalar<C: EcdsaCurve + CurveArithmetic>(mut bytes: &[u8]) -> Scalar<C> {
     // Compute number of bytes in `n` (curve order)
-    let n_bits = C::ORDER.bits();
+    let n_bits = Scalar::<C>::NUM_BITS;
     let n_bytes = usize::try_from(n_bits.div_ceil(8)).expect("overflow");
     if bytes.len() > n_bytes {
         bytes = &bytes[..n_bytes];
