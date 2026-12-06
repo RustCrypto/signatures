@@ -297,6 +297,10 @@ where
             .algorithm
             .assert_algorithm_oid(P::ALGORITHM_OID)?;
 
+        if private_key_info.algorithm.parameters.is_some() {
+            return Err(pkcs8::Error::ParametersMalformed);
+        }
+
         Self::try_from(private_key_info.private_key.as_bytes())
             .map_err(|_| pkcs8::KeyError::Invalid.into())
     }
