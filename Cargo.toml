@@ -8,10 +8,32 @@ members = [
     "ed25519",
     "lms",
     "ml-dsa",
+    "ml-dsa/checkct",
+    "ml-dsa/checkct/checkct_macros",
     "rfc6979",
     "slh-dsa",
     "xmss",
 ]
+# Build the freestanding driver from ml-dsa/checkct to load its target configuration.
+default-members = [
+    "bign-genk",
+    "dsa",
+    "ecdsa",
+    "ed448",
+    "ed25519",
+    "lms",
+    "ml-dsa",
+    "rfc6979",
+    "slh-dsa",
+    "xmss",
+]
+
+[workspace.dependencies]
+ctutils = { version = "0.4.7", default-features = false }
+hybrid-array = { version = "0.4", features = ["extra-sizes"] }
+module-lattice = { version = "0.2.4", features = ["ctutils"] }
+shake = { version = "0.1", default-features = false }
+zeroize = { version = "1.8.1", default-features = false }
 
 [profile.dev]
 opt-level = 2

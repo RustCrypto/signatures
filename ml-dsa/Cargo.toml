@@ -35,16 +35,16 @@ zeroize = ["dep:zeroize", "hybrid-array/zeroize", "module-lattice/zeroize", "sha
 
 [dependencies]
 common = { package = "crypto-common", version = "0.2", default-features = false }
-ctutils = { version = "0.4.7", default-features = false }
-hybrid-array = { version = "0.4", features = ["extra-sizes"] }
-module-lattice = { version = "0.2.4", features = ["ctutils"] }
-shake = { version = "0.1", default-features = false }
+ctutils.workspace = true
+hybrid-array.workspace = true
+module-lattice.workspace = true
+shake.workspace = true
 signature = { version = "3", default-features = false, features = ["digest"] }
 
 # optional dependencies
 const-oid = { version = "0.10", features = ["db"], optional = true }
 pkcs8 = { version = "0.11", default-features = false, optional = true }
-zeroize = { version = "1.8.1", optional = true, default-features = false }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = "0.7"

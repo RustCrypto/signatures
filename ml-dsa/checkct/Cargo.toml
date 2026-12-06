@@ -1,7 +1,35 @@
-[workspace]
-members = ["driver"]
-resolver = "2"
+[package]
+name = "ml-dsa-checkct"
+version = "0.0.0"
+publish = false
+edition = "2024"
 
-[profile.release]
-debug = true
-panic = "abort"
+# Register additional drivers here. `cargo checkct add` expects a nested workspace.
+[[bin]]
+name = "driver"
+path = "src/main.rs"
+test = false
+bench = false
+doc = false
+
+[dependencies]
+checkct_macros = { path = "checkct_macros" }
+ml-dsa = { path = "..", default-features = false }
+ctutils.workspace = true
+hybrid-array.workspace = true
+module-lattice.workspace = true
+shake.workspace = true
+zeroize = { workspace = true, optional = true }
+
+# PrivateRng and PublicRng implement the traits of all these rand_core versions,
+# so that they can be passed to libraries depending on any of them.
+rand_core = "0.10"
+rand_core_09 = { package = "rand_core", version = "0.9" }
+rand_core_06 = { package = "rand_core", version = "0.6" }
+
+# Source-included modules use the same feature cfgs as the library.
+[features]
+zeroize = ["ml-dsa/zeroize", "dep:zeroize"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ml_dsa_checkct)"] }

@@ -27,7 +27,7 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
-      - run: cargo clippy --all-features -- -D warnings
+      - run: cargo clippy --workspace --all-features -- -D warnings
 
   doc:
     runs-on: ubuntu-latest

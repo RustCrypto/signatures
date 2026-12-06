@@ -1,6 +1,3 @@
-#![no_std]
-#![no_main]
-
 // Compile the production modules directly to exercise private arithmetic without
 // adding a public testing API to ml-dsa.
 #[allow(dead_code)]
