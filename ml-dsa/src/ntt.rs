@@ -1,5 +1,5 @@
 use crate::algebra::{BaseField, Elem, NttPolynomial, NttVector, Polynomial, Vector};
-use module_lattice::{ArraySize, Field, MultiplyNtt};
+use module_lattice::{ArraySize, Field, FullySplitNtt, MultiplyNtt};
 
 // Since the powers of zeta used in the NTT and MultiplyNTTs are fixed, we use pre-computed tables
 // to avoid the need to compute the exponentiations at runtime.
@@ -160,16 +160,13 @@ impl<K: ArraySize> NttInverse for NttVector<K> {
     }
 }
 
+// ML-DSA uses all 256 linear factors of X^256 + 1 modulo q.
+impl FullySplitNtt for BaseField {}
+
 impl MultiplyNtt for BaseField {
     // Algorithm 45 MultiplyNTT
     fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
-        NttPolynomial::new(
-            lhs.0
-                .iter()
-                .zip(rhs.0.iter())
-                .map(|(&x, &y)| x * y)
-                .collect(),
-        )
+        lhs.pointwise_mul(rhs)
     }
 }
 

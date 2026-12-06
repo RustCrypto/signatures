@@ -849,8 +849,7 @@ dependencies = [
 [[package]]
 name = "module-lattice"
 version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155"
+source = "git+https://github.com/RustCrypto/KEMs.git#e481e81c1cf634b04e1ae2d1aeef20e781f42c68"
 dependencies = [
  "ctutils",
  "hybrid-array",
