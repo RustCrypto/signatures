@@ -7,6 +7,7 @@ use ::signature::{
     Error, KeypairRef, MultipartSigner, RandomizedMultipartSigner, RandomizedSigner, Signer,
     rand_core::{CryptoRng, TryCryptoRng},
 };
+use core::fmt;
 use hybrid_array::{Array, ArraySize};
 use pkcs8::{
     der::AnyRef,
@@ -69,11 +70,19 @@ impl<N: ArraySize> SkPrf<N> {
 }
 
 /// A `SigningKey` allows signing messages with a fixed parameter set
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SigningKey<P: ParameterSet> {
     pub(crate) sk_seed: SkSeed<P::N>,
     pub(crate) sk_prf: SkPrf<P::N>,
     pub(crate) verifying_key: VerifyingKey<P>,
+}
+
+impl<P: ParameterSet> fmt::Debug for SigningKey<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SigningKey")
+            .field("verifying_key", &self.verifying_key)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<P: ParameterSet> PartialEq for SigningKey<P> {
@@ -371,6 +380,21 @@ mod tests {
     }
     #[cfg(feature = "alloc")]
     test_parameter_sets!(test_serialize_deserialize_vec);
+
+    #[cfg(feature = "alloc")]
+    fn test_debug_does_not_leak_secrets<P: ParameterSet>() {
+        use alloc::format;
+
+        let mut rng = rand::rng();
+        let sk = SigningKey::<P>::new(&mut rng);
+        let debug = format!("{sk:?}");
+
+        assert!(debug.starts_with("SigningKey"));
+        assert!(!debug.contains(&format!("{:?}", sk.sk_seed.0)));
+        assert!(!debug.contains(&format!("{:?}", sk.sk_prf.0)));
+    }
+    #[cfg(feature = "alloc")]
+    test_parameter_sets!(test_debug_does_not_leak_secrets);
 
     #[test]
     fn test_deserialize_fail_on_incorrect_length() {
