@@ -13,10 +13,12 @@ use hybrid_array::{
     Array, ArraySize,
     sizes::{U7856, U16224, U17088, U29792, U35664, U49856},
 };
-use pkcs8::{AlgorithmIdentifierRef, der::AnyRef, spki::AssociatedAlgorithmIdentifier};
 use typenum::Unsigned;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pkcs8")]
+use pkcs8::{AlgorithmIdentifierRef, der::AnyRef, spki::AssociatedAlgorithmIdentifier};
+
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 use pkcs8::{
     der::{self, asn1::BitString},
     spki::SignatureBitStringEncoding,
@@ -122,13 +124,14 @@ impl<P: ParameterSet> SignatureEncoding for Signature<P> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "pkcs8", feature = "alloc"))]
 impl<P: ParameterSet> SignatureBitStringEncoding for Signature<P> {
     fn to_bitstring(&self) -> der::Result<BitString> {
         BitString::new(0, self.to_vec())
     }
 }
 
+#[cfg(feature = "pkcs8")]
 impl<P: ParameterSet> AssociatedAlgorithmIdentifier for Signature<P> {
     type Params = AnyRef<'static>;
 
