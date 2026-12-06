@@ -31,7 +31,7 @@ impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
     type Output = NttVector<K>;
 
     fn mul(self, rhs: &NttVector<L>) -> Self::Output {
-        NttVector::new(self.0.iter().map(|row| &**row * rhs).collect())
+        NttVector::new(self.0.iter().map(|row| row.pointwise_dot(rhs)).collect())
     }
 }
 
