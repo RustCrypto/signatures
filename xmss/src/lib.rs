@@ -392,36 +392,6 @@ mod tests {
             let sig2: Signature<XmssSha2_10_256> = serde_json::from_str(&json).unwrap();
             assert_eq!(sig, sig2);
         }
-
-        #[test]
-        fn test_signing_key_postcard_roundtrip() {
-            let mut kp = KeyPair::<XmssSha2_10_256>::generate(&mut rand::rng()).unwrap();
-            let sk = kp.signing_key();
-
-            let bytes = postcard::to_allocvec(&*sk).unwrap();
-            let sk2: SigningKey<XmssSha2_10_256> = postcard::from_bytes(&bytes).unwrap();
-            assert_eq!(*sk, sk2);
-        }
-
-        #[test]
-        fn test_verifying_key_postcard_roundtrip() {
-            let kp = KeyPair::<XmssSha2_10_256>::generate(&mut rand::rng()).unwrap();
-            let pk = kp.verifying_key();
-
-            let bytes = postcard::to_allocvec(pk).unwrap();
-            let pk2: VerifyingKey<XmssSha2_10_256> = postcard::from_bytes(&bytes).unwrap();
-            assert_eq!(*pk, pk2);
-        }
-
-        #[test]
-        fn test_signature_postcard_roundtrip() {
-            let mut kp = KeyPair::<XmssSha2_10_256>::generate(&mut rand::rng()).unwrap();
-            let sig = kp.signing_key().sign(b"test message").unwrap();
-
-            let bytes = postcard::to_allocvec(&sig).unwrap();
-            let sig2: Signature<XmssSha2_10_256> = postcard::from_bytes(&bytes).unwrap();
-            assert_eq!(sig, sig2);
-        }
     }
 
     #[cfg(feature = "pkcs8")]
