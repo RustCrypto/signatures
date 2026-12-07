@@ -7,6 +7,7 @@ use ::signature::{
     Error, KeypairRef, MultipartSigner, RandomizedMultipartSigner, RandomizedSigner, Signer,
     rand_core::{CryptoRng, TryCryptoRng},
 };
+use ctutils::{Choice, CtEq};
 use hybrid_array::{Array, ArraySize};
 use pkcs8::{
     der::AnyRef,
@@ -24,7 +25,7 @@ use pkcs8::{
 };
 
 // NewTypes for ensuring hash argument order correctness
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct SkSeed<N: ArraySize>(pub(crate) Array<u8, N>);
 impl<N: ArraySize> AsRef<[u8]> for SkSeed<N> {
     fn as_ref(&self) -> &[u8] {
@@ -46,7 +47,7 @@ impl<N: ArraySize> SkSeed<N> {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct SkPrf<N: ArraySize>(pub(crate) Array<u8, N>);
 impl<N: ArraySize> AsRef<[u8]> for SkPrf<N> {
     fn as_ref(&self) -> &[u8] {
@@ -78,9 +79,27 @@ pub struct SigningKey<P: ParameterSet> {
 
 impl<P: ParameterSet> PartialEq for SigningKey<P> {
     fn eq(&self, other: &Self) -> bool {
-        self.sk_seed == other.sk_seed
-            && self.sk_prf == other.sk_prf
-            && self.verifying_key == other.verifying_key
+        self.ct_eq(other).into()
+    }
+}
+
+impl<P: ParameterSet> CtEq for SigningKey<P> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.sk_seed
+            .0
+            .ct_eq(&other.sk_seed.0)
+            .and(self.sk_prf.0.ct_eq(&other.sk_prf.0))
+            .and(
+                self.verifying_key
+                    .pk_seed
+                    .0
+                    .ct_eq(&other.verifying_key.pk_seed.0),
+            )
+            .and(
+                self.verifying_key
+                    .pk_root
+                    .ct_eq(&other.verifying_key.pk_root),
+            )
     }
 }
 
