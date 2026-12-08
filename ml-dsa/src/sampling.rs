@@ -8,6 +8,9 @@ use module_lattice::{ArraySize, Field, Truncate};
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
 
+#[path = "sampling/parallel.rs"]
+mod parallel;
+
 // Algorithm 13 BytesToBits
 fn bit_set(z: &[u8], i: usize) -> bool {
     let bit_index = i & 0x07;
@@ -181,11 +184,13 @@ fn rej_bounded_poly(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
 
 // Algorithm 32 ExpandA
 pub(crate) fn expand_a<K: ArraySize, L: ArraySize>(rho: &[u8]) -> NttMatrix<K, L> {
-    NttMatrix::from_fn(|r| {
-        NttVector::new(Array::from_fn(|s| {
-            rej_ntt_poly(rho, Truncate::truncate(r), Truncate::truncate(s))
-        }))
-    })
+    let mut matrix = NttMatrix::<K, L>::from_fn(|_| NttVector::default());
+    let entries = matrix.0.iter_mut().zip(0u8..).flat_map(|(row, r)| {
+        let indexed = row.0.iter_mut().zip(0u8..);
+        indexed.map(move |(entry, s)| (entry.0.as_mut(), [s, r]))
+    });
+    parallel::sample::<parallel::RejNtt>(rho, entries);
+    matrix
 }
 
 // Algorithm 33 ExpandS
@@ -196,10 +201,15 @@ pub(crate) fn expand_a<K: ArraySize, L: ArraySize>(rho: &[u8]) -> NttMatrix<K, L
 //    let s1 = Vector::<K>::expand_s(rho, 0);
 //    let s2 = Vector::<L>::expand_s(rho, L::USIZE);
 pub(crate) fn expand_s<K: ArraySize>(rho: &[u8], eta: Eta, base: usize) -> Vector<K> {
-    Vector::new(Array::from_fn(|r| {
-        let r = Truncate::truncate(r + base);
-        rej_bounded_poly(rho, eta, r)
-    }))
+    let mut vector = Vector::<K>::default();
+    let base: u16 = Truncate::truncate(base);
+    let entries = vector.0.iter_mut().zip(base..);
+    let entries = entries.map(|(entry, r)| (entry.0.as_mut(), r.to_le_bytes()));
+    match eta {
+        Eta::Two => parallel::sample::<parallel::RejBoundedTwo>(rho, entries),
+        Eta::Four => parallel::sample::<parallel::RejBoundedFour>(rho, entries),
+    }
+    vector
 }
 
 // Algorithm 34 ExpandMask
@@ -208,12 +218,11 @@ where
     K: ArraySize,
     Gamma1: MaskSamplingSize,
 {
-    Vector::new(Array::from_fn(|r| {
-        let r: u16 = Truncate::truncate(r);
-        let v = expand_mask_xof::<Gamma1>(rho, mu + r);
-
-        Gamma1::unpack(&v)
-    }))
+    let mut vector = Vector::<K>::default();
+    let entries = vector.0.iter_mut().zip(0u16..);
+    let entries = entries.map(|(entry, r)| (entry.0.as_mut(), (mu + r).to_le_bytes()));
+    parallel::sample::<parallel::Mask<Gamma1>>(rho, entries);
+    vector
 }
 
 /// Expand one mask polynomial's seed before decoding it into coefficients.
@@ -370,5 +379,37 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn expansions_match_single_instances() {
+        fn check<K: ArraySize, L: ArraySize, Gamma1: MaskSamplingSize>(eta: Eta) {
+            for n in 0..4u8 {
+                let rho = [n; 32];
+                let a = expand_a::<K, L>(&rho);
+                for (r, row) in a.0.iter().enumerate() {
+                    for (s, entry) in row.0.iter().enumerate() {
+                        assert_eq!(*entry, rej_ntt_poly(&rho, r as u8, s as u8));
+                    }
+                }
+
+                let rhop = [n; 64];
+                let s = expand_s::<K>(&rhop, eta, 300);
+                for (r, entry) in s.0.iter().enumerate() {
+                    assert_eq!(*entry, rej_bounded_poly(&rhop, eta, 300 + r as u16));
+                }
+
+                let y = expand_mask::<L, Gamma1>(&rhop, 65_000);
+                for (r, entry) in y.0.iter().enumerate() {
+                    let v = expand_mask_xof::<Gamma1>(&rhop, 65_000 + r as u16);
+                    assert_eq!(*entry, Gamma1::unpack(&v));
+                }
+            }
+        }
+
+        use crate::{MlDsa44, MlDsa65, MlDsa87, ParameterSet as P};
+        check::<<MlDsa44 as P>::K, <MlDsa44 as P>::L, <MlDsa44 as P>::Gamma1>(Eta::Two);
+        check::<<MlDsa65 as P>::K, <MlDsa65 as P>::L, <MlDsa65 as P>::Gamma1>(Eta::Four);
+        check::<<MlDsa87 as P>::K, <MlDsa87 as P>::L, <MlDsa87 as P>::Gamma1>(Eta::Two);
     }
 }

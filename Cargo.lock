@@ -697,6 +697,7 @@ checksum = "6e02f1e37c90b7e3bbc99980de74d43c7e4c926069ab6265c66237d9b1e90fa8"
 dependencies = [
  "cfg-if",
  "cpufeatures",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -748,6 +749,7 @@ dependencies = [
  "hex",
  "hex-literal",
  "hybrid-array",
+ "keccak",
  "module-lattice",
  "pkcs8",
  "proptest",
@@ -766,6 +768,7 @@ dependencies = [
  "cpufeatures",
  "ctutils",
  "hybrid-array",
+ "keccak",
  "ml-dsa",
  "module-lattice",
  "rand_core 0.10.1",

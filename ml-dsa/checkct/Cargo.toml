@@ -17,6 +17,7 @@ checkct_macros = { path = "checkct_macros" }
 ml-dsa = { path = "..", default-features = false }
 ctutils.workspace = true
 hybrid-array.workspace = true
+keccak = { version = "0.2.3", features = ["parallel"] }
 module-lattice.workspace = true
 shake.workspace = true
 zeroize = { workspace = true, optional = true }

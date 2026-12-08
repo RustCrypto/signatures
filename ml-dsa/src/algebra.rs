@@ -22,7 +22,9 @@ pub(crate) type NttVector<K> = module_lattice::NttVector<BaseField, K>;
 /// Private matrix storage which offloads each row before constructing the next one.
 /// Without `alloc`, `MaybeBox` keeps the rows inline.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct NttMatrix<K: ArraySize, L: ArraySize>(Array<MaybeBox<NttVector<L>>, K>);
+pub(crate) struct NttMatrix<K: ArraySize, L: ArraySize>(
+    pub(crate) Array<MaybeBox<NttVector<L>>, K>,
+);
 
 impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
     pub(crate) fn from_fn(mut f: impl FnMut(usize) -> NttVector<L>) -> Self {
