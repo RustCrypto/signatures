@@ -35,13 +35,21 @@ use param::MlDsaParams;
 type B32 = Array<u8, U32>;
 type B64 = Array<u8, U64>;
 
-mod driver;
 mod params;
+
+#[cfg(ml_dsa_cortex_m3)]
+mod cortex_m3;
+#[cfg(not(ml_dsa_cortex_m3))]
+mod driver;
+#[cfg(not(ml_dsa_cortex_m3))]
 mod rng;
+#[cfg(not(ml_dsa_cortex_m3))]
 mod signing;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
+    #[cfg(ml_dsa_cortex_m3)]
+    cortex_m3::retain_probes();
     panic!()
 }
 
