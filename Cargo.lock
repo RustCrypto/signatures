@@ -697,6 +697,7 @@ checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
 dependencies = [
  "cfg-if",
  "cpufeatures",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -1243,6 +1244,7 @@ dependencies = [
  "hex-literal",
  "hmac",
  "hybrid-array",
+ "keccak",
  "paste",
  "pkcs8",
  "proptest",
