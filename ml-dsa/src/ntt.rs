@@ -1,92 +1,36 @@
-use crate::algebra::{BaseField, Elem, NttPolynomial, NttVector, Polynomial, Vector};
-use module_lattice::{ArraySize, Field, FullySplitNtt, MultiplyNtt};
-
-// Since the powers of zeta used in the NTT and MultiplyNTTs are fixed, we use pre-computed tables
-// to avoid the need to compute the exponentiations at runtime.
-//
-//   ZETA_POW_BITREV[i] = zeta^{BitRev_8(i)}
-//
-// Note that the const environment here imposes some annoying conditions.  Because operator
-// overloading can't be const, we have to do all the reductions here manually.  Because `for` loops
-// are forbidden in `const` functions, we do them manually with `while` loops.
-//
-// The values computed here match those provided in Appendix B of FIPS 204.
-#[allow(clippy::cast_possible_truncation)]
-#[allow(clippy::as_conversions)]
-#[allow(clippy::integer_division_remainder_used, reason = "constant")]
-const ZETA_POW_BITREV: [Elem; 256] = {
-    const ZETA: u64 = 1753;
-    const fn bitrev8(x: usize) -> usize {
-        (x as u8).reverse_bits() as usize
-    }
-
-    // Compute the powers of zeta
-    let mut pow = [Elem::new(0); 256];
-    let mut i = 0;
-    let mut curr = 1u64;
-    while i < 256 {
-        pow[i] = Elem::new(curr as u32);
-        i += 1;
-        curr = (curr * ZETA) % BaseField::QL;
-    }
-
-    // Reorder the powers according to bitrev8
-    // Note that entry 0 is left as zero, in order to match the `zetas` array in the
-    // specification.
-    let mut pow_bitrev = [Elem::new(0); 256];
-    let mut i = 1;
-    while i < 256 {
-        pow_bitrev[i] = pow[bitrev8(i)];
-        i += 1;
-    }
-    pow_bitrev
+use crate::algebra::{BaseField, NttPolynomial, NttVector, Polynomial, Vector};
+use core::slice;
+use module_lattice::{
+    ArraySize, Field, FullySplitNtt, MultiplyNtt,
+    montgomery::{self, MontgomeryField, Params, Zetas},
 };
+
+impl MontgomeryField for BaseField {
+    type Lane = i32;
+    const MONTGOMERY: Params<i32> = Params::<i32>::new(Self::Q);
+
+    // The kernels supply |a| < 9q. Since q = 2^23 - 8191, subtracting
+    // round(a / 2^23) * q leaves magnitude at most 2^22 + 9 * 8191 < q.
+    fn reduce(a: i32) -> i32 {
+        let t = (a + (1 << 22)) >> 23;
+        a - montgomery::wrapping_mul_u32(t.cast_unsigned(), Self::Q).cast_signed()
+    }
+}
+
+// FIPS 204 uses zeta = 1753 and all eight butterfly layers.
+const ZETAS: Zetas<i32, 256> = Zetas::<i32, 256>::new(BaseField::MONTGOMERY, 1753);
 
 pub(crate) trait Ntt {
     type Output;
     fn ntt(&self) -> Self::Output;
 }
 
-/// Constant-time NTT butterfly layer.
-///
-/// Uses const generics to ensure loop bounds are compile-time constants,
-/// avoiding UDIV instructions from runtime `step_by` calculations.
-#[allow(clippy::inline_always)] // Required for constant-time guarantees in crypto code
-#[inline(always)]
-fn ntt_layer<const LEN: usize, const ITERATIONS: usize>(w: &mut [Elem; 256], m: &mut usize) {
-    for i in 0..ITERATIONS {
-        let start = i * 2 * LEN;
-        *m += 1;
-        let z = ZETA_POW_BITREV[*m];
-        for j in start..(start + LEN) {
-            let t = z * w[j + LEN];
-            w[j + LEN] = w[j] - t;
-            w[j] = w[j] + t;
-        }
-    }
-}
-
 impl Ntt for Polynomial {
     type Output = NttPolynomial;
 
-    // Algorithm 41 NTT
-    //
-    // This implementation uses const-generic helper functions to ensure all loop
-    // bounds are compile-time constants, avoiding potential UDIV instructions.
+    // FIPS 204 Algorithm 41
     fn ntt(&self) -> Self::Output {
-        let mut w: [Elem; 256] = self.0.clone().into();
-        let mut m = 0;
-
-        ntt_layer::<128, 1>(&mut w, &mut m);
-        ntt_layer::<64, 2>(&mut w, &mut m);
-        ntt_layer::<32, 4>(&mut w, &mut m);
-        ntt_layer::<16, 8>(&mut w, &mut m);
-        ntt_layer::<8, 16>(&mut w, &mut m);
-        ntt_layer::<4, 32>(&mut w, &mut m);
-        ntt_layer::<2, 64>(&mut w, &mut m);
-        ntt_layer::<1, 128>(&mut w, &mut m);
-
-        NttPolynomial::new(w.into())
+        NttPolynomial::new(montgomery::ntt(&self.0, &ZETAS))
     }
 }
 
@@ -104,51 +48,12 @@ pub(crate) trait NttInverse {
     fn ntt_inverse(&self) -> Self::Output;
 }
 
-/// Constant-time inverse NTT butterfly layer.
-///
-/// Uses const generics to ensure loop bounds are compile-time constants,
-/// avoiding UDIV instructions from runtime `step_by` calculations.
-#[allow(clippy::inline_always)] // Required for constant-time guarantees in crypto code
-#[inline(always)]
-fn ntt_inverse_layer<const LEN: usize, const ITERATIONS: usize>(
-    w: &mut [Elem; 256],
-    m: &mut usize,
-) {
-    for i in 0..ITERATIONS {
-        let start = i * 2 * LEN;
-        *m -= 1;
-        let z = -ZETA_POW_BITREV[*m];
-        for j in start..(start + LEN) {
-            let t = w[j];
-            w[j] = t + w[j + LEN];
-            w[j + LEN] = z * (t - w[j + LEN]);
-        }
-    }
-}
-
 impl NttInverse for NttPolynomial {
     type Output = Polynomial;
 
-    // Algorithm 42 NTT^{−1}
-    //
-    // This implementation uses const-generic helper functions to ensure all loop
-    // bounds are compile-time constants, avoiding potential UDIV instructions.
+    // FIPS 204 Algorithm 42
     fn ntt_inverse(&self) -> Self::Output {
-        const INVERSE_256: Elem = Elem::new(8_347_681);
-
-        let mut w: [Elem; 256] = self.0.clone().into();
-        let mut m = 256;
-
-        ntt_inverse_layer::<1, 128>(&mut w, &mut m);
-        ntt_inverse_layer::<2, 64>(&mut w, &mut m);
-        ntt_inverse_layer::<4, 32>(&mut w, &mut m);
-        ntt_inverse_layer::<8, 16>(&mut w, &mut m);
-        ntt_inverse_layer::<16, 8>(&mut w, &mut m);
-        ntt_inverse_layer::<32, 4>(&mut w, &mut m);
-        ntt_inverse_layer::<64, 2>(&mut w, &mut m);
-        ntt_inverse_layer::<128, 1>(&mut w, &mut m);
-
-        INVERSE_256 * &Polynomial::new(w.into())
+        Polynomial::new(montgomery::ntt_inverse(&self.0, &ZETAS))
     }
 }
 
@@ -166,7 +71,7 @@ impl FullySplitNtt for BaseField {}
 impl MultiplyNtt for BaseField {
     // Algorithm 45 MultiplyNTT
     fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
-        lhs.pointwise_mul(rhs)
+        montgomery::pointwise_multiply_accumulate(slice::from_ref(lhs), slice::from_ref(rhs))
     }
 }
 

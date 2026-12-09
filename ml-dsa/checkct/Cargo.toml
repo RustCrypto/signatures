@@ -32,4 +32,4 @@ rand_core_06 = { package = "rand_core", version = "0.6" }
 zeroize = ["ml-dsa/zeroize", "dep:zeroize"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ml_dsa_checkct)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ml_dsa_checkct)", "cfg(ml_dsa_cortex_m3)"] }

@@ -33,6 +33,20 @@ jobs:
           timeout: 120
           checks: control-flow,memory-access,dividend,divisor
 
+  cortex-m3:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: [1.87.0, stable]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          targets: thumbv7m-none-eabi
+          components: llvm-tools-preview
+      - run: ./checkct/cortex-m3/check.sh
+
   test:
     runs-on: ubuntu-latest
     strategy:

@@ -4,7 +4,10 @@ use hybrid_array::{
     Array, ArraySize,
     typenum::{Shleft, U1, U13, Unsigned},
 };
-use module_lattice::{Field, MaybeBox, Truncate};
+use module_lattice::{
+    Field, MaybeBox, Truncate,
+    montgomery::{self, Lane},
+};
 
 module_lattice::define_field!(BaseField, u32, u64, u128, 8_380_417);
 
@@ -31,84 +34,43 @@ impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
     type Output = NttVector<K>;
 
     fn mul(self, rhs: &NttVector<L>) -> Self::Output {
-        NttVector::new(self.0.iter().map(|row| row.pointwise_dot(rhs)).collect())
+        NttVector::new(
+            self.0
+                .iter()
+                .map(|row| montgomery::pointwise_multiply_accumulate(&row.0, &rhs.0))
+                .collect(),
+        )
     }
 }
 
-// We require modular reduction for three moduli: q, 2^d, and 2 * gamma2.  All three of these are
-// greater than sqrt(q), which means that a number reduced mod q will always be less than M^2,
-// which means that barrett reduction will work.
-pub(crate) trait BarrettReduce: Unsigned {
-    const SHIFT: usize;
-    const MULTIPLIER: u64;
-
-    fn reduce(x: u32) -> u32 {
-        let m = Self::U64;
-        let x: u64 = x.into();
-        let quotient = (x * Self::MULTIPLIER) >> Self::SHIFT;
-        let remainder = x - quotient * m;
-
-        let r_small: u32 = Truncate::truncate(remainder);
-        let r_large: u32 = Truncate::truncate(remainder.wrapping_sub(m));
-        u32::ct_select(&r_large, &r_small, remainder.ct_lt(&m))
+/// Quotient and remainder of a canonical coefficient by a nonzero public modulus.
+fn div_rem<M: Unsigned>(x: u32) -> (u32, u32) {
+    const SHIFT: u32 = BaseField::Q.ilog2() + 1;
+    let m = M::U32;
+    if m.is_power_of_two() {
+        return (x >> m.trailing_zeros(), x & (m - 1));
     }
-}
 
-impl<M> BarrettReduce for M
-where
-    M: Unsigned,
-{
-    #[allow(clippy::as_conversions)]
-    const SHIFT: usize = 2 * (M::U64.ilog2() + 1) as usize;
-    #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-    const MULTIPLIER: u64 = (1 << Self::SHIFT) / M::U64;
+    // With x < 2^SHIFT, rounding the reciprocal down underestimates x/m
+    // by less than one. Both factors fit in signed 32-bit lanes. The lane
+    // computes the exact product without a long multiply on Cortex-M3.
+    #[allow(
+        clippy::integer_division_remainder_used,
+        reason = "compile-time constant"
+    )]
+    let reciprocal = const { (1u32 << SHIFT) / M::U32 };
+    let product = <i32 as Lane>::widening_mul(x.cast_signed(), reciprocal.cast_signed());
+    let quotient: u32 = Truncate::truncate(product.cast_unsigned() >> SHIFT);
+    let remainder = x - montgomery::wrapping_mul_u32(quotient, m);
+    let correct = !remainder.ct_lt(&m);
+    (
+        quotient + u32::from(correct.to_u8()),
+        correct.select_u32(remainder, remainder.wrapping_sub(m)),
+    )
 }
 
 pub(crate) trait Decompose {
     fn decompose<TwoGamma2: Unsigned>(self) -> (Elem, Elem);
-}
-
-/// Constant-time division by a compile-time constant divisor.
-///
-/// This trait provides a constant-time alternative to the hardware division
-/// instruction, which has variable timing based on operand values.
-/// Uses Barrett reduction to compute `x / M` where M is a compile-time constant.
-pub(crate) trait ConstantTimeDiv: Unsigned {
-    /// Bit shift for Barrett reduction, chosen to provide sufficient precision
-    const CT_DIV_SHIFT: usize;
-    /// Precomputed multiplier: ceil(2^SHIFT / M)
-    const CT_DIV_MULTIPLIER: u64;
-
-    /// Perform constant-time division of x by `Self::U32`
-    /// Requires: x < Q (the field modulus, ~2^23)
-    #[allow(clippy::inline_always)] // Required for constant-time guarantees in crypto code
-    #[inline(always)]
-    fn ct_div(x: u32) -> u32 {
-        // Barrett reduction: q = (x * MULTIPLIER) >> SHIFT
-        // This gives us floor(x / M) for x < Q
-        let x64 = u64::from(x);
-        let quotient = (x64 * Self::CT_DIV_MULTIPLIER) >> Self::CT_DIV_SHIFT;
-        // Quotient is guaranteed to fit in u32 because:
-        // - x < Q (~2^23), so quotient = x / M < x < 2^23 < 2^32
-        #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
-        let result = quotient as u32;
-        result
-    }
-}
-
-impl<M> ConstantTimeDiv for M
-where
-    M: Unsigned,
-{
-    // Use a shift that provides enough precision for the ML-DSA field (Q ~ 2^23)
-    // We need SHIFT > log2(Q) + log2(M) to ensure accuracy
-    // With Q < 2^24 and M < 2^20, SHIFT = 48 is sufficient
-    const CT_DIV_SHIFT: usize = 48;
-
-    // Precompute the multiplier at compile time
-    // We add (M-1) before dividing to get ceiling division, ensuring we never underestimate
-    #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-    const CT_DIV_MULTIPLIER: u64 = (1u64 << Self::CT_DIV_SHIFT).div_ceil(M::U64);
 }
 
 impl Decompose for Elem {
@@ -126,7 +88,7 @@ impl Decompose for Elem {
 
         // Compute both branches unconditionally
         let edge = (Elem::new(0), r0 - Elem::new(1));
-        let r1 = Elem::new(TwoGamma2::ct_div(diff.0));
+        let r1 = Elem::new(div_rem::<TwoGamma2>(diff.0).0);
         let normal = (r1, r0);
 
         let r1_out = Elem::new(u32::ct_select(&normal.0.0, &edge.0.0, is_edge));
@@ -146,7 +108,7 @@ pub(crate) trait AlgebraExt: Sized {
 
 impl AlgebraExt for Elem {
     fn mod_plus_minus<M: Unsigned>(&self) -> Self {
-        let raw_mod = Elem::new(M::reduce(self.0));
+        let raw_mod = Elem::new(div_rem::<M>(self.0).1);
         let in_lower_half = !raw_mod.0.ct_gt(&(M::U32 >> 1));
         Elem::new(u32::ct_select(
             &(raw_mod - Elem::new(M::U32)).0,
@@ -331,23 +293,19 @@ mod test {
     }
 
     #[test]
-    fn barrett_reduce_boundary() {
-        let m_minus_1 = Mod::U32 - 1;
-        assert_eq!(Mod::reduce(m_minus_1), m_minus_1);
-        assert_eq!(Mod::reduce(Mod::U32), 0);
-        assert_eq!(Mod::reduce(Mod::U32 + 1), 1);
-        assert_eq!(Mod::reduce(2 * Mod::U32 - 1), m_minus_1);
-        assert_eq!(Mod::reduce(2 * Mod::U32), 0);
-    }
+    fn div_rem_all_coefficients() {
+        use crate::{MlDsa44, param::SpecQ};
 
-    #[test]
-    fn constant_time_div_accuracy() {
-        for x in 0..1000 {
-            assert_eq!(Mod::ct_div(x), x / Mod::U32);
+        fn check<M: Unsigned>() {
+            for x in 0..BaseField::Q {
+                assert_eq!(div_rem::<M>(x), (x / M::U32, x % M::U32));
+            }
         }
-        for x in (BaseField::Q - 1000)..BaseField::Q {
-            assert_eq!(Mod::ct_div(x), x / Mod::U32);
-        }
+
+        check::<Shleft<U1, U13>>();
+        check::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        check::<Mod>(); // ML-DSA-65 and ML-DSA-87
+        check::<SpecQ>();
     }
 
     #[test]
