@@ -1,5 +1,6 @@
 //! LMS modes
 use crate::ots::modes::LmsOtsMode;
+use crate::sha256_192::Sha256_192;
 use crate::types::Typecode;
 use digest::Digest;
 use hybrid_array::ArraySize;
@@ -11,6 +12,24 @@ use std::{
 use typenum::{Add1, Shleft, Sub1, U1, U5, U10, U15, U20, U25, bit::B1};
 
 /// The basic trait that must be implemented for any valid LMS mode
+///
+/// The LMS mode and its LM-OTS mode must use the same hash function
+/// (SP 800-208 Section 4), so an LMS mode cannot be paired with an LM-OTS mode
+/// that uses a different one:
+///
+/// ```
+/// use lms_signature::lms::{LmsMode, LmsSha256M24H5};
+/// use lms_signature::ots::LmsOtsSha256N24W8;
+/// fn is_lms_mode<M: LmsMode>() {}
+/// is_lms_mode::<LmsSha256M24H5<LmsOtsSha256N24W8>>();
+/// ```
+///
+/// ```compile_fail
+/// use lms_signature::lms::{LmsMode, LmsSha256M24H5};
+/// use lms_signature::ots::LmsOtsSha256N32W8;
+/// fn is_lms_mode<M: LmsMode>() {}
+/// is_lms_mode::<LmsSha256M24H5<LmsOtsSha256N32W8>>();
+/// ```
 pub trait LmsMode: Typecode + Clone {
     /// The underlying hash function
     type Hasher: Digest;
@@ -115,3 +134,7 @@ pub type LmsSha256M32H15<OtsMode> = LmsModeInternal<OtsMode, sha2::Sha256, U15, 
 pub type LmsSha256M32H20<OtsMode> = LmsModeInternal<OtsMode, sha2::Sha256, U20, 32, 20, 8>;
 /// LMS_SHA256_M32_H25
 pub type LmsSha256M32H25<OtsMode> = LmsModeInternal<OtsMode, sha2::Sha256, U25, 32, 25, 9>;
+/// LMS_SHA256_M24_H5 (RFC 9858 Table 2)
+pub type LmsSha256M24H5<OtsMode> = LmsModeInternal<OtsMode, Sha256_192, U5, 24, 5, 10>;
+/// LMS_SHA256_M24_H10 (RFC 9858 Table 2)
+pub type LmsSha256M24H10<OtsMode> = LmsModeInternal<OtsMode, Sha256_192, U10, 24, 10, 11>;
