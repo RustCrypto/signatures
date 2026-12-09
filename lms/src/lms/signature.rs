@@ -317,4 +317,44 @@ mod tests {
     fn test_serialize_deserialize_random_h10_w8() {
         test_serialize_deserialize_random::<LmsSha256M32H10<LmsOtsSha256N32W8>>();
     }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h5_w1() {
+        test_serialize_deserialize_random::<LmsSha256M24H5<LmsOtsSha256N24W1>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h5_w2() {
+        test_serialize_deserialize_random::<LmsSha256M24H5<LmsOtsSha256N24W2>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h5_w4() {
+        test_serialize_deserialize_random::<LmsSha256M24H5<LmsOtsSha256N24W4>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h5_w8() {
+        test_serialize_deserialize_random::<LmsSha256M24H5<LmsOtsSha256N24W8>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h10_w1() {
+        test_serialize_deserialize_random::<LmsSha256M24H10<LmsOtsSha256N24W1>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h10_w2() {
+        test_serialize_deserialize_random::<LmsSha256M24H10<LmsOtsSha256N24W2>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h10_w4() {
+        test_serialize_deserialize_random::<LmsSha256M24H10<LmsOtsSha256N24W4>>();
+    }
+
+    #[test]
+    fn test_serialize_deserialize_random_m24_h10_w8() {
+        test_serialize_deserialize_random::<LmsSha256M24H10<LmsOtsSha256N24W8>>();
+    }
 }

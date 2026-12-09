@@ -13,7 +13,7 @@ keywords = ["crypto", "signature"]
 
 [dependencies]
 digest = "0.11"
-hybrid-array = { version = "0.4", features = ["extra-sizes", "zeroize"] }
+hybrid-array = { version = "0.4.16", features = ["extra-sizes", "zeroize"] }
 sha2 = "0.11"
 static_assertions = "1.1"
 rand_core = "0.10"
