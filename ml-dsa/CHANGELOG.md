@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.3 (2026-12-09)
+### Security
+- Avoid operand-dependent long multiplies on secret coefficients during key generation
+  and signing on Arm Cortex-M3. Use Montgomery arithmetic for the forward and inverse
+  NTT and pointwise products, and replace wide Barrett products in rounding and
+  decomposition ([#1528]).
+
+### Changed
+- Raise the minimum `module-lattice` version to 0.2.6 ([#1517], [#1527]).
+
+[#1517]: https://github.com/RustCrypto/signatures/pull/1517
+[#1527]: https://github.com/RustCrypto/signatures/pull/1527
+[#1528]: https://github.com/RustCrypto/signatures/pull/1528
+
 ## 0.1.2 (2026-10-31)
 ### Added
 - `c_tilde` getter on `Signature` ([#1362])
