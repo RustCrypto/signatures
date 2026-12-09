@@ -15,7 +15,7 @@ pub trait LmsMode: Typecode + Clone {
     /// The underlying hash function
     type Hasher: Digest;
     /// The underlying LM-OTS mode
-    type OtsMode: LmsOtsMode;
+    type OtsMode: LmsOtsMode<Hasher = Self::Hasher>;
     /// Length of the internal Merkle tree, computed as `2^(h+1)-1`
     type TreeLen: ArraySize;
     /// `h` as a type
@@ -70,7 +70,7 @@ impl<
 }
 
 impl<
-    OtsMode: LmsOtsMode,
+    OtsMode: LmsOtsMode<Hasher = Hasher>,
     Hasher: Digest,
     HLen: ArraySize,
     const M: usize,
