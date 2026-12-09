@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.17.1 (2026-12-09)
+### Security
+- Fix P-521 prehash conversion in signing, verification, and public key recovery. NOTE: key rotation
+  for `p521` users may be necessary, see security warning in README.md! ([#1451])
+
+### Changed
+- Raise MSRV to Rust 1.87 ([#1475])
+
+### Fixed
+- Enable DER support with the `dev` feature ([#1425])
+- Return an error on invalid Unicode input at the signature hex split ([#1492])
+
+[#1425]: https://github.com/RustCrypto/signatures/pull/1425
+[#1451]: https://github.com/RustCrypto/signatures/pull/1451
+[#1475]: https://github.com/RustCrypto/signatures/pull/1475
+[#1492]: https://github.com/RustCrypto/signatures/pull/1492
+
 ## 0.17.0 (2026-07-02)
 ### Added
 - DER support for `SignatureWithOid` ([#786])
