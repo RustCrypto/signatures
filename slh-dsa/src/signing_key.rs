@@ -7,6 +7,7 @@ use ::signature::{
     Error, KeypairRef, MultipartSigner, RandomizedMultipartSigner, RandomizedSigner, Signer,
     rand_core::{CryptoRng, TryCryptoRng},
 };
+use core::fmt;
 use hybrid_array::{Array, ArraySize};
 use pkcs8::{
     der::AnyRef,
@@ -69,11 +70,17 @@ impl<N: ArraySize> SkPrf<N> {
 }
 
 /// A `SigningKey` allows signing messages with a fixed parameter set
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SigningKey<P: ParameterSet> {
     pub(crate) sk_seed: SkSeed<P::N>,
     pub(crate) sk_prf: SkPrf<P::N>,
     pub(crate) verifying_key: VerifyingKey<P>,
+}
+
+impl<P: ParameterSet> fmt::Debug for SigningKey<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SigningKey").finish_non_exhaustive()
+    }
 }
 
 impl<P: ParameterSet> PartialEq for SigningKey<P> {
@@ -371,6 +378,13 @@ mod tests {
     }
     #[cfg(feature = "alloc")]
     test_parameter_sets!(test_serialize_deserialize_vec);
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn test_debug_omits_secret_seeds() {
+        let sk = SigningKey::<Shake128f>::slh_keygen_internal(&[0xa5; 16], &[0xa5; 16], &[0; 16]);
+        assert_eq!(alloc::format!("{sk:?}"), "SigningKey { .. }");
+    }
 
     #[test]
     fn test_deserialize_fail_on_incorrect_length() {
