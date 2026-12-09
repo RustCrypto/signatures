@@ -127,6 +127,34 @@ pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 25
     (r1, r0)
 }
 
+/// Largest `|x mod+- q|`. Each mask array goes through a barrier, so no select depends on a
+/// coefficient.
+#[inline(never)]
+fn infinity_norm_array(x: &[Elem; 256]) -> u32 {
+    let half = BaseField::Q >> 1;
+    // All ones where x stands for x - q.
+    let mut upper: [u32; 256] =
+        core::array::from_fn(|i| (half.wrapping_sub(x[i].0).cast_signed() >> 31).cast_unsigned());
+    core::hint::black_box(&mut upper);
+    let mut v: [u32; 256] =
+        core::array::from_fn(|i| x[i].0 ^ ((x[i].0 ^ (BaseField::Q - x[i].0)) & upper[i]));
+
+    let mut len = 128;
+    while len > 0 {
+        // All ones where v[i] < v[i + len]. Values are below 2^22.
+        let mut less = [0u32; 128];
+        for i in 0..len {
+            less[i] = (v[i].wrapping_sub(v[i + len]).cast_signed() >> 31).cast_unsigned();
+        }
+        core::hint::black_box(&mut less);
+        for i in 0..len {
+            v[i] ^= (v[i] ^ v[i + len]) & less[i];
+        }
+        len >>= 1;
+    }
+    v[0]
+}
+
 pub(crate) trait Decompose {
     fn decompose<TwoGamma2: Unsigned>(self) -> (Elem, Elem);
 }
@@ -222,10 +250,7 @@ impl AlgebraExt for Polynomial {
     }
 
     fn infinity_norm(&self) -> u32 {
-        self.0
-            .iter()
-            .map(AlgebraExt::infinity_norm)
-            .fold(0, |acc, x| u32::ct_select(&x, &acc, acc.ct_gt(&x)))
+        infinity_norm_array(self.0.as_ref())
     }
 
     fn power2round(&self) -> (Self, Self) {
@@ -321,6 +346,46 @@ mod test {
         }
         check::<<MlDsa44 as ParameterSet>::TwoGamma2>();
         check::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
+
+    /// Against the scalar norm, with one planted maximum written as `n` or `q - n`.
+    #[test]
+    fn polynomial_infinity_norm_matches_scalar() {
+        let q = BaseField::Q;
+        let half = (q - 1) / 2;
+        let mut state = 0x6e6f_726d_u64;
+        let mut below = move |bound: u32| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut x = state;
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            u32::try_from((x ^ (x >> 31)) % u64::from(bound)).expect("below bound")
+        };
+        for round in 0..4096 {
+            let norm = match below(4) {
+                0 => half,
+                1 => below(4),
+                _ => below(half + 1),
+            };
+            let position = usize::try_from(below(256)).expect("index");
+            let signed = |n: u32, negative: bool| if negative && n != 0 { q - n } else { n };
+            let planted = signed(norm, below(2) == 1);
+            let p = Polynomial::new(Array::from_fn(|i| {
+                if i == position {
+                    Elem::new(planted)
+                } else {
+                    let n = below(norm + 1);
+                    Elem::new(signed(n, below(2) == 1))
+                }
+            }));
+            let expected = p.0.iter().map(AlgebraExt::infinity_norm).fold(0, u32::max);
+            assert_eq!(expected, norm, "round {round}: reference");
+            assert_eq!(
+                p.infinity_norm(),
+                expected,
+                "round {round}: planted {planted}"
+            );
+        }
     }
 
     type Mod = <MlDsa65 as ParameterSet>::TwoGamma2;
