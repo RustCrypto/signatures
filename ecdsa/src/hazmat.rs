@@ -164,7 +164,7 @@ where
 /// from FIPS 186-5 / SEC1: when the digest is longer than the bit length of `n` (curve order),
 /// only its leftmost bits are used. The result is then reduced mod `n`.
 pub(crate) fn bits2scalar<C: EcdsaCurve + CurveArithmetic>(bytes: &[u8]) -> Scalar<C> {
-    let uint = bits2uint::<C::Uint>(bytes, C::ORDER.bits());
+    let uint = bits2uint::<C::Uint>(bytes, Scalar::<C>::NUM_BITS);
     <Scalar<C> as Reduce<C::Uint>>::reduce(&uint)
 }
 
