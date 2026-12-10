@@ -55,7 +55,7 @@ name = "sign_verify"
 harness = false
 
 [features]
-alloc = []
-default = ["alloc", "pkcs8/alloc", "pkcs8"]
+default = ["alloc", "pkcs8"]
+alloc = ["pkcs8?/alloc"]
 pkcs8 = ["dep:const-oid", "dep:pkcs8"]
 zeroize = ["dep:zeroize", "hybrid-array/zeroize"]

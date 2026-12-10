@@ -40,7 +40,9 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
           targets: ${{ matrix.target }}
-      - run: cargo build --target ${{ matrix.target }} --no-default-features
+      - uses: RustCrypto/actions/cargo-hack-install@master
+      # Test builds enable pkcs8/alloc through the pkcs8/pem dev-dependency.
+      - run: cargo hack build --lib --target ${{ matrix.target }} --feature-powerset --exclude-features default
 
   # because we're sharding tests, we'll compile them once first
   # upload that as artifact, and then re-download those artifacts
