@@ -1,6 +1,6 @@
 use core::fmt::Debug;
 
-use crate::address::Address;
+use crate::address::{Address, WotsHash, WotsPrf};
 use crate::fors::ForsParams;
 use crate::hashes::HashSuite;
 use crate::hypertree::HypertreeParams;
@@ -13,7 +13,144 @@ use digest::{ExtendableOutput, Update};
 use hybrid_array::typenum::consts::{U16, U30, U32};
 use hybrid_array::typenum::{U24, U34, U39, U42, U47, U49};
 use hybrid_array::{Array, ArraySize};
-use typenum::U;
+use keccak::{Backend, BackendClosure, Keccak, ParState1600, State1600};
+use typenum::{U, Unsigned};
+
+/// SHAKE256 rate in bytes.
+const RATE: usize = 136;
+
+/// Absorbs `PK.seed || ADRS || M` with the SHAKE256 padding into a fresh Keccak state.
+///
+/// The input is at most 3 * 32 = 96 bytes, so it always fits in a single block.
+fn absorb(pk_seed: &[u8], adrs: &[u8], m: &[u8]) -> State1600 {
+    let mut block = [0u8; RATE];
+    let (seed_end, adrs_end) = (pk_seed.len(), pk_seed.len() + adrs.len());
+    let len = adrs_end + m.len();
+    block[..seed_end].copy_from_slice(pk_seed);
+    block[seed_end..adrs_end].copy_from_slice(adrs);
+    block[adrs_end..len].copy_from_slice(m);
+    block[len] = 0x1f;
+    block[RATE - 1] |= 0x80;
+
+    let mut state = State1600::default();
+    for (word, chunk) in state.iter_mut().zip(block.chunks_exact(8)) {
+        *word = u64::from_le_bytes(chunk.try_into().expect("chunk is 8 bytes"));
+    }
+    state
+}
+
+/// Writes the first `N` bytes of SHAKE256 output from a permuted Keccak state.
+fn squeeze<N: ArraySize>(state: &State1600, out: &mut Array<u8, N>) {
+    for (chunk, word) in out.chunks_mut(8).zip(state.iter()) {
+        chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
+    }
+}
+
+/// Computes the secret values of a WOTS+ key, as many at a time as the backend supports.
+struct PrfChains<'a, N: ArraySize> {
+    pk_seed: &'a [u8],
+    sk_seed: &'a [u8],
+    adrs: &'a WotsPrf,
+    out: &'a mut [Array<u8, N>],
+}
+
+impl<N: ArraySize> BackendClosure for PrfChains<'_, N> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn call_once<B: Backend>(self) {
+        let par_f1600 = B::get_par_f1600();
+        let mut states = ParState1600::<B>::default();
+        let mut adrs = self.adrs.clone();
+        let mut chain = 0u32;
+
+        for group in self.out.chunks_mut(B::ParSize1600::USIZE) {
+            for state in states.iter_mut().take(group.len()) {
+                adrs.chain_adrs.set(chain);
+                chain += 1;
+                *state = absorb(self.pk_seed, adrs.as_ref(), self.sk_seed);
+            }
+            par_f1600(&mut states);
+            for (state, out) in states.iter().zip(group.iter_mut()) {
+                squeeze(state, out);
+            }
+        }
+    }
+}
+
+/// A WOTS+ chain being advanced in one of the parallel Keccak states.
+struct Lane {
+    chain: usize,
+    adrs: WotsHash,
+    hash: u32,
+    left: u32,
+}
+
+/// Advances WOTS+ chains, as many at a time as the backend supports.
+///
+/// Each parallel state advances one chain by one step per permutation. A state whose chain is
+/// finished picks up the next pending chain, so chains of different lengths keep the states full.
+struct Chains<'a, N: ArraySize> {
+    pk_seed: &'a [u8],
+    adrs: &'a WotsHash,
+    vals: &'a mut [Array<u8, N>],
+    start: &'a [u32],
+    steps: &'a [u32],
+}
+
+impl<N: ArraySize> BackendClosure for Chains<'_, N> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn call_once<B: Backend>(self) {
+        let par_f1600 = B::get_par_f1600();
+        let mut states = ParState1600::<B>::default();
+        let mut lanes = Array::<Option<Lane>, B::ParSize1600>::default();
+        let mut next = 0;
+
+        loop {
+            let mut busy = false;
+            for (lane, state) in lanes.iter_mut().zip(states.iter_mut()) {
+                if lane.is_none() {
+                    while next < self.vals.len() && self.steps[next] == 0 {
+                        next += 1;
+                    }
+                    if next < self.vals.len() {
+                        let mut adrs = self.adrs.clone();
+                        adrs.chain_adrs
+                            .set(next.try_into().expect("chain index is less than 2^32"));
+                        *lane = Some(Lane {
+                            chain: next,
+                            adrs,
+                            hash: self.start[next],
+                            left: self.steps[next],
+                        });
+                        next += 1;
+                    }
+                }
+                if let Some(lane) = lane {
+                    lane.adrs.hash_adrs.set(lane.hash);
+                    *state = absorb(self.pk_seed, lane.adrs.as_ref(), &self.vals[lane.chain]);
+                    busy = true;
+                }
+            }
+            if !busy {
+                break;
+            }
+
+            par_f1600(&mut states);
+
+            for (slot, state) in lanes.iter_mut().zip(states.iter()) {
+                if let Some(lane) = slot {
+                    squeeze(state, &mut self.vals[lane.chain]);
+                    lane.hash += 1;
+                    lane.left -= 1;
+                    if lane.left == 0 {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Implementation of the component hash functions using SHAKE256
 ///
@@ -23,6 +160,10 @@ pub struct Shake<N, M> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
     cached_hasher: Shake256,
+    /// `PK.seed` in its first `N` bytes, for the hashes that are computed directly on Keccak
+    /// states.
+    pk_seed: [u8; 32],
+    keccak: Keccak,
 }
 
 impl<N: ArraySize, M: ArraySize> HashSuite for Shake<N, M>
@@ -34,10 +175,15 @@ where
     type M = M;
 
     fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
+        let mut seed = [0u8; 32];
+        seed[..N::USIZE].copy_from_slice(pk_seed.as_ref());
+
         Self {
             _n: core::marker::PhantomData,
             _m: core::marker::PhantomData,
             cached_hasher: Shake256::default().chain(pk_seed.as_ref()),
+            pk_seed: seed,
+            keccak: Keccak::new(),
         }
     }
 
@@ -126,6 +272,36 @@ where
         let mut output = Array::<u8, Self::N>::default();
         hasher.finalize_xof_into(&mut output);
         output
+    }
+
+    fn prf_sk_chains(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        adrs: &WotsPrf,
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        self.keccak.with_backend(PrfChains {
+            pk_seed: &self.pk_seed[..N::USIZE],
+            sk_seed: sk_seed.as_ref(),
+            adrs,
+            out,
+        });
+    }
+
+    fn f_chains(
+        &self,
+        adrs: &WotsHash,
+        vals: &mut [Array<u8, Self::N>],
+        start: &[u32],
+        steps: &[u32],
+    ) {
+        self.keccak.with_backend(Chains {
+            pk_seed: &self.pk_seed[..N::USIZE],
+            adrs,
+            vals,
+            start,
+            steps,
+        });
     }
 }
 

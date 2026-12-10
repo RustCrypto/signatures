@@ -93,3 +93,6 @@ ml-dsa = { path = "./ml-dsa" }
 rfc6979 = { path = "./rfc6979" }
 slh-dsa = { path = "./slh-dsa" }
 xmss = { path = "./xmss" }
+
+# Use the AVX2 and AVX-512VL backends until the next keccak release.
+keccak = { git = "https://github.com/RustCrypto/sponges.git" }

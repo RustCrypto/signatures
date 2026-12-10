@@ -259,9 +259,9 @@ checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -692,11 +692,11 @@ dependencies = [
 [[package]]
 name = "keccak"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+source = "git+https://github.com/RustCrypto/sponges.git#7fd3c1cf214b5a572049cb70d1594d77cd931a9f"
 dependencies = [
  "cfg-if",
  "cpufeatures",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -1243,6 +1243,7 @@ dependencies = [
  "hex-literal",
  "hmac",
  "hybrid-array",
+ "keccak",
  "paste",
  "pkcs8",
  "proptest",

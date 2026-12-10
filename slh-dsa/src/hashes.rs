@@ -12,7 +12,10 @@ use hybrid_array::{Array, ArraySize};
 pub use sha2::*;
 pub use shake::*;
 
-use crate::{PkSeed, SkPrf, SkSeed, address::Address};
+use crate::{
+    PkSeed, SkPrf, SkSeed,
+    address::{Address, WotsHash, WotsPrf},
+};
 
 /// A trait specifying the hash functions described in FIPS-205 section 10
 pub(crate) trait HashSuite: Sized + Clone + Debug {
@@ -60,6 +63,45 @@ pub(crate) trait HashSuite: Sized + Clone + Debug {
     /// Hash function that takes an N-byte input to an N-byte output
     /// Used for the WOTS+ chain function
     fn f(&self, adrs: &impl Address, m: &Array<u8, Self::N>) -> Array<u8, Self::N>;
+
+    /// Computes the secret values of a WOTS+ key: `out[i]` is `prf_sk` under `adrs` with its
+    /// chain address set to `i`.
+    /// May be reimplemented to compute several values in parallel.
+    fn prf_sk_chains(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        adrs: &WotsPrf,
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        let mut adrs = adrs.clone();
+        for (i, out) in out.iter_mut().enumerate() {
+            adrs.chain_adrs
+                .set(i.try_into().expect("i is less than 2^32"));
+            *out = self.prf_sk(sk_seed, &adrs);
+        }
+    }
+
+    /// The WOTS+ chaining function (FIPS-205 Algorithm 4) applied to many chains: `vals[i]` is
+    /// replaced by the result of applying `f` to it `steps[i]` times, starting at hash address
+    /// `start[i]`, under `adrs` with its chain address set to `i`.
+    /// May be reimplemented to advance several chains in parallel.
+    fn f_chains(
+        &self,
+        adrs: &WotsHash,
+        vals: &mut [Array<u8, Self::N>],
+        start: &[u32],
+        steps: &[u32],
+    ) {
+        let mut adrs = adrs.clone();
+        for (i, val) in vals.iter_mut().enumerate() {
+            adrs.chain_adrs
+                .set(i.try_into().expect("i is less than 2^32"));
+            for j in start[i]..start[i] + steps[i] {
+                adrs.hash_adrs.set(j);
+                *val = self.f(&adrs, val);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
