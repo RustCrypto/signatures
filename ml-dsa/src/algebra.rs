@@ -525,6 +525,23 @@ pub(crate) mod test {
         Elem::new(u32::try_from(x.rem_euclid(Q)).unwrap())
     }
 
+    #[test]
+    fn polynomial_infinity_norm_matches_fips204_for_every_field_element() {
+        let q = i64::from(BaseField::Q);
+        for x in 0..BaseField::Q {
+            let position = usize::try_from(x % 256).unwrap();
+            let p = Polynomial::new(Array::from_fn(|i| {
+                if i == position {
+                    Elem::new(x)
+                } else {
+                    Elem::new(0)
+                }
+            }));
+            let expected = spec_mod_plus_minus(i64::from(x), q).abs();
+            assert_eq!(i64::from(p.infinity_norm()), expected, "x = {x}");
+        }
+    }
+
     fn spec_mod_plus_minus(x: i64, m: i64) -> i64 {
         let r = x.rem_euclid(m);
         if r > m / 2 { r - m } else { r }

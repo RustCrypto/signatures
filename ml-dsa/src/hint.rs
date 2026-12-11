@@ -488,4 +488,62 @@ mod test {
         make_hint_agrees_with_use_hint::<<MlDsa44 as ParameterSet>::TwoGamma2>();
         make_hint_agrees_with_use_hint::<<MlDsa65 as ParameterSet>::TwoGamma2>();
     }
+
+    fn use_hint_polynomial_matches_fips204<M: Unsigned>() {
+        for h in [false, true] {
+            let hints = Array::<bool, U256>::from_fn(|_| h);
+            let mut next = 0u32;
+            while next < BaseField::Q {
+                let r = Polynomial::new(Array::from_fn(|_| {
+                    let v = next.min(BaseField::Q - 1);
+                    next += 1;
+                    Elem::new(v)
+                }));
+                let mut used = r.clone();
+                use_hint_polynomial::<M>(&hints, &mut used);
+                for (x, y) in r.0.iter().zip(used.0.iter()) {
+                    let expected = spec_use_hint(h, i64::from(x.0), M::I64);
+                    assert_eq!(i64::from(y.0), expected, "r = {}, h = {h}", x.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn use_hint_polynomial_matches_fips204_for_every_field_element_and_hint() {
+        use_hint_polynomial_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        use_hint_polynomial_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
+
+    fn make_hint_polynomial_matches_fips204<M: Unsigned>() {
+        let q = i64::from(BaseField::Q);
+        let two_gamma2 = M::I64;
+        let high = |x: i64| crate::algebra::test::spec_decompose(x.rem_euclid(q), two_gamma2).0;
+        for z in [1, two_gamma2 / 2 - 1, two_gamma2 / 2] {
+            for z in [z, -z] {
+                let zp = Polynomial::new(Array::from_fn(|_| {
+                    Elem::new(u32::try_from(z.rem_euclid(q)).unwrap())
+                }));
+                let mut next = 0u32;
+                while next < BaseField::Q {
+                    let r = Polynomial::new(Array::from_fn(|_| {
+                        let v = next.min(BaseField::Q - 1);
+                        next += 1;
+                        Elem::new(v)
+                    }));
+                    let hints = make_hint_polynomial::<M>(&zp, &r);
+                    for (x, h) in r.0.iter().zip(hints.iter()) {
+                        let x = i64::from(x.0);
+                        assert_eq!(*h, high(x) != high(x + z), "r = {x}, z = {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn make_hint_polynomial_matches_fips204_for_every_field_element() {
+        make_hint_polynomial_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
+        make_hint_polynomial_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
 }
