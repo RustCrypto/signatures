@@ -252,13 +252,28 @@ impl<P: ParameterSet> TryFrom<&[u8]> for SigningKey<P> {
 
         let (sk_seed_bytes, rest) = bytes.split_at(P::N::USIZE);
         let (sk_prf_bytes, verifying_key_bytes) = rest.split_at(P::N::USIZE);
-        let verifying_key = VerifyingKey::try_from(verifying_key_bytes)?;
+        let verifying_key = VerifyingKey::<P>::try_from(verifying_key_bytes)?;
 
-        Ok(SigningKey {
-            sk_seed: SkSeed::from(sk_seed_bytes),
-            sk_prf: SkPrf::from(sk_prf_bytes),
-            verifying_key,
-        })
+        // `PK.root` is determined by `SK.seed` and `PK.seed` (FIPS 205, Algorithm 18).
+        // Recompute it and reject keys whose components do not belong together;
+        // otherwise signing succeeds but the signature does not verify under the
+        // key's own verifying key. `SK.prf` is independent and cannot be checked.
+        let signing_key = Self::from_seed(
+            SkSeed::from(sk_seed_bytes),
+            SkPrf::from(sk_prf_bytes),
+            verifying_key.pk_seed.clone(),
+        );
+
+        if signing_key
+            .verifying_key
+            .pk_root
+            .ct_eq(&verifying_key.pk_root)
+            .into()
+        {
+            Ok(signing_key)
+        } else {
+            Err(Error::new())
+        }
     }
 }
 
@@ -398,6 +413,38 @@ mod tests {
     }
     #[cfg(feature = "alloc")]
     test_parameter_sets!(test_serialize_deserialize_vec);
+
+    fn test_deserialize_fail_on_inconsistent_key<P: ParameterSet>() {
+        use signature::{Keypair, Signer, Verifier};
+        use typenum::Unsigned;
+
+        let mut rng = rand::rng();
+        let sk = SigningKey::<P>::new(&mut rng);
+        let bytes = sk.to_bytes();
+        let n = P::N::USIZE;
+
+        // Layout: SK.seed || SK.prf || PK.seed || PK.root
+        for (name, offset) in [("SK.seed", 0), ("PK.seed", 2 * n), ("PK.root", 3 * n)] {
+            for index in [offset, offset + n - 1] {
+                let mut modified = bytes.clone();
+                modified[index] ^= 0x01;
+                assert!(
+                    SigningKey::<P>::try_from(modified.as_slice()).is_err(),
+                    "accepted a signing key with a modified {name} byte at {index}"
+                );
+            }
+        }
+
+        // SK.prf is not bound to the rest of the key, so a modified SK.prf still
+        // yields a usable key whose signatures verify.
+        let mut modified = bytes.clone();
+        modified[n] ^= 0x01;
+        let sk2 = SigningKey::<P>::try_from(modified.as_slice()).unwrap();
+        let msg = b"Hello, world!";
+        let sig = sk2.try_sign(msg).unwrap();
+        sk2.verifying_key().verify(msg, &sig).unwrap();
+    }
+    test_parameter_sets!(test_deserialize_fail_on_inconsistent_key);
 
     #[test]
     fn test_deserialize_fail_on_incorrect_length() {
