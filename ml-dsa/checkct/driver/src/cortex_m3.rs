@@ -5,7 +5,6 @@ use crate::{
     algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector},
     hint::Hint,
     ntt::{Ntt, NttInverse},
-    param::SpecQ,
     params::Params,
     signing_steps,
 };
@@ -33,7 +32,6 @@ fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
     black_box((z.infinity_norm(), r0.infinity_norm(), ct0.infinity_norm()));
     let minus_ct0 = -&ct0;
     black_box(Hint::<P>::new(&minus_ct0, &r));
-    black_box(z.mod_plus_minus::<SpecQ>());
 }
 
 #[unsafe(no_mangle)]
