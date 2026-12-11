@@ -1,7 +1,7 @@
 use zeroize::Zeroize;
 
 use crate::error::{Error, XmssResult};
-use crate::hash::{hash_message, prf, thash_h};
+use crate::hash::{PubSeed, hash_message, prf, thash_h};
 use crate::hash_address::*;
 use crate::params::XmssParams;
 use crate::utils::{bytes_to_ull, ull_to_bytes};
@@ -15,7 +15,7 @@ fn treehash(
     root: &mut [u8],
     auth_path: &mut [u8],
     sk_seed: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     leaf_idx: u32,
     subtree_addr: &[u32; 8],
 ) -> XmssResult<()> {
@@ -120,7 +120,7 @@ pub fn xmssmt_core_seed_keypair(
         pk,
         &mut auth_path,
         &sk[idx_bytes..],
-        &pub_seed_copy,
+        &PubSeed::new(params, &pub_seed_copy),
         0,
         &top_tree_addr,
     )?;
@@ -176,7 +176,8 @@ pub fn xmssmt_core_sign(params: &XmssParams, sk: &mut [u8], m: &[u8]) -> XmssRes
     let mut sk_seed = sk[sk_seed_start..sk_seed_start + n].to_vec();
     let mut sk_prf = sk[sk_prf_start..sk_prf_start + n].to_vec();
     let pub_root = sk[pub_root_start..pub_root_start + n].to_vec();
-    let pub_seed = sk[pub_seed_start..pub_seed_start + n].to_vec();
+    let pub_seed_bytes = sk[pub_seed_start..pub_seed_start + n].to_vec();
+    let pub_seed = &PubSeed::new(params, &pub_seed_bytes);
 
     let mut sm = vec![0u8; sig_bytes + mlen];
 
@@ -240,7 +241,7 @@ pub fn xmssmt_core_sign(params: &XmssParams, sk: &mut [u8], m: &[u8]) -> XmssRes
             &mut sm[sm_offset..],
             &root,
             &sk_seed,
-            &pub_seed,
+            pub_seed,
             &mut ots_addr,
         )?;
         sm_offset += params.wots_sig_bytes as usize;
@@ -250,7 +251,7 @@ pub fn xmssmt_core_sign(params: &XmssParams, sk: &mut [u8], m: &[u8]) -> XmssRes
             &mut root,
             &mut sm[sm_offset..],
             &sk_seed,
-            &pub_seed,
+            pub_seed,
             idx_leaf,
             &ots_addr,
         )?;
