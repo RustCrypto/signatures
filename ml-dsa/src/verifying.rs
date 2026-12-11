@@ -42,9 +42,8 @@ struct PrecomputedValues<P: ParameterSet> {
 }
 
 impl<P: MlDsaParams> PrecomputedValues<P> {
-    fn new(t1: &Vector<P::K>, enc: &EncodedVerifyingKey<P>, A_hat: NttMatrix<P::K, P::L>) -> Self {
+    fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
         let t1_2d_hat = (Elem::new(1 << 13) * t1).ntt();
-        let tr = H::default().absorb(enc).squeeze_new();
 
         Self {
             A_hat,
@@ -55,14 +54,8 @@ impl<P: MlDsaParams> PrecomputedValues<P> {
 }
 
 impl<P: MlDsaParams> VerifyingKey<P> {
-    pub(crate) fn new(
-        rho: B32,
-        t1: Vector<P::K>,
-        A_hat: NttMatrix<P::K, P::L>,
-        enc: Option<EncodedVerifyingKey<P>>,
-    ) -> Self {
-        let enc = enc.unwrap_or_else(|| Self::encode_internal(&rho, &t1));
-        let precomputed_values = PrecomputedValues::new(&t1, &enc, A_hat);
+    pub(crate) fn new(rho: B32, t1: Vector<P::K>, A_hat: NttMatrix<P::K, P::L>, tr: B64) -> Self {
+        let precomputed_values = PrecomputedValues::new(&t1, tr, A_hat);
 
         Self {
             rho,
@@ -72,9 +65,15 @@ impl<P: MlDsaParams> VerifyingKey<P> {
     }
 
     #[inline]
-    fn new_expand_a(rho: B32, t1: Vector<P::K>, enc: Option<EncodedVerifyingKey<P>>) -> Self {
+    fn new_expand_a(rho: B32, t1: Vector<P::K>, tr: B64) -> Self {
         let A_hat = expand_a(&rho);
-        Self::new(rho, t1, A_hat, enc)
+        Self::new(rho, t1, A_hat, tr)
+    }
+
+    /// Returns `tr`, the hash of the encoded key.
+    pub(crate) fn hash_encoding(rho: &B32, t1: &Vector<P::K>) -> B64 {
+        let enc = Self::encode_internal(rho, t1);
+        H::default().absorb(&enc).squeeze_new()
     }
 
     /// Computes µ according to FIPS 204 for use in `ML-DSA.Sign` and `ML-DSA.Verify`.
@@ -170,7 +169,8 @@ impl<P: MlDsaParams> VerifyingKey<P> {
     pub fn decode(enc: &EncodedVerifyingKey<P>) -> Self {
         let (rho, t1_enc) = P::split_vk(enc);
         let t1 = P::decode_t1(t1_enc);
-        Self::new_expand_a(rho.clone(), t1, Some(enc.clone()))
+        let tr = H::default().absorb(enc).squeeze_new();
+        Self::new_expand_a(rho.clone(), t1, tr)
     }
 }
 
