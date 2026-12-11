@@ -133,12 +133,16 @@ impl<P: ParameterSet> SigningKey<P> {
         Self::from_seed(sk_seed, sk_prf, pk_seed)
     }
 
-    fn from_seed(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
+    fn pk_root_from_seed(sk_seed: &SkSeed<P::N>, pk_seed: &PkSeed<P::N>) -> Array<u8, P::N> {
         let mut adrs = WotsHash::default();
         adrs.layer_adrs.set(P::D::U32 - 1);
-        let xmss = P::new_from_pk_seed(&pk_seed);
+        let xmss = P::new_from_pk_seed(pk_seed);
 
-        let pk_root = xmss.xmss_node(&sk_seed, 0, P::HPrime::U32, &adrs);
+        xmss.xmss_node(sk_seed, 0, P::HPrime::U32, &adrs)
+    }
+
+    fn from_seed(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
+        let pk_root = Self::pk_root_from_seed(&sk_seed, &pk_seed);
         let verifying_key = VerifyingKey { pk_seed, pk_root };
         SigningKey {
             sk_seed,
@@ -253,9 +257,18 @@ impl<P: ParameterSet> TryFrom<&[u8]> for SigningKey<P> {
         let (sk_seed_bytes, rest) = bytes.split_at(P::N::USIZE);
         let (sk_prf_bytes, verifying_key_bytes) = rest.split_at(P::N::USIZE);
         let verifying_key = VerifyingKey::try_from(verifying_key_bytes)?;
+        let sk_seed = SkSeed::from(sk_seed_bytes);
+
+        // FIPS 205 requires PK.root to be derived from SK.seed and PK.seed.
+        // Reject raw keys whose PK.root does not match the seeds, so that a
+        // key imported from bytes is self-consistent.
+        let pk_root = Self::pk_root_from_seed(&sk_seed, &verifying_key.pk_seed);
+        if !bool::from(pk_root.ct_eq(&verifying_key.pk_root)) {
+            return Err(Error::new());
+        }
 
         Ok(SigningKey {
-            sk_seed: SkSeed::from(sk_seed_bytes),
+            sk_seed,
             sk_prf: SkPrf::from(sk_prf_bytes),
             verifying_key,
         })
@@ -377,7 +390,7 @@ impl<M> SigningKeyLen for Shake<U32, M> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ParameterSet, SigningKey, util::macros::test_parameter_sets};
+    use crate::{ParameterSet, Sha2_128s, SigningKey, util::macros::test_parameter_sets};
 
     fn test_serialize_deserialize<P: ParameterSet>() {
         let mut rng = rand::rng();
@@ -406,5 +419,31 @@ mod tests {
         let bytes = sk.to_bytes();
         let incorrect_bytes = &bytes[..bytes.len() - 1];
         assert!(SigningKey::<Shake128f>::try_from(incorrect_bytes).is_err());
+    }
+
+    #[test]
+    fn test_raw_import_rejects_inconsistent_key() {
+        let mut rng = rand::rng();
+        let sk = SigningKey::<Sha2_128s>::new(&mut rng);
+        let bytes = sk.to_bytes();
+
+        // Raw layout: SK.seed || SK.prf || PK.seed || PK.root, each n = 16 bytes
+        // for SHA2-128s. SK.seed and PK.seed determine PK.root, so corrupting
+        // any of those three makes the raw key inconsistent and it must be
+        // rejected. SK.prf does not affect PK.root, so a changed SK.prf is a
+        // valid (different) key.
+        for offset in [0, 16, 32, 48] {
+            let mut corrupted = bytes;
+            corrupted[offset] ^= 0x01;
+            let imported = SigningKey::<Sha2_128s>::try_from(corrupted.as_slice());
+            if offset == 16 {
+                assert!(imported.is_ok(), "changed SK.prf should still import");
+            } else {
+                assert!(
+                    imported.is_err(),
+                    "inconsistent raw key at offset {offset} was accepted"
+                );
+            }
+        }
     }
 }
