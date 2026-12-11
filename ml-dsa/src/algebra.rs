@@ -386,7 +386,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
 pub(crate) mod test {
     use super::*;
 
-    use crate::{MlDsa44, MlDsa65, ParameterSet};
+    use crate::{MlDsa44, MlDsa65, ParameterSet, param::SpecQ};
 
     #[test]
     fn decompose_arrays_match_scalar() {
@@ -602,6 +602,13 @@ pub(crate) mod test {
         mod_plus_minus_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
         mod_plus_minus_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
         mod_plus_minus_matches_fips204::<Shleft<U1, U13>>();
+    }
+
+    #[test]
+    fn mod_plus_minus_by_q_keeps_every_field_element() {
+        for x in 0..Q {
+            assert_eq!(elem(x).mod_plus_minus::<SpecQ>(), elem(x), "x = {x}");
+        }
     }
 
     fn decompose_matches_fips204<M: Unsigned>() {
