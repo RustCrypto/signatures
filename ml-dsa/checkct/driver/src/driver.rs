@@ -37,7 +37,7 @@ probe!(field_add, secret_elem() + secret_elem());
 probe!(field_sub, secret_elem() - secret_elem());
 probe!(field_mul, secret_elem() * secret_elem());
 probe!(field_neg, -secret_elem());
-probe!(power2round, secret_elem().power2round());
+probe!(power2round, secret_poly().power2round());
 probe!(decompose_44, decompose::<MlDsa44>());
 probe!(decompose_65_87, decompose::<MlDsa65>());
 probe!(infinity_norm, secret_poly().infinity_norm());

@@ -186,6 +186,25 @@ fn ct_max(a: u32, b: u32) -> u32 {
     u32::ct_select(&b, &a, a.ct_gt(&b))
 }
 
+/// Computes Algorithm 35 `Power2Round` per coefficient, as `(r1, r0)` with `r0` canonical.
+#[inline(never)]
+fn power2round_array(x: &[Elem; 256]) -> ([u32; 256], [u32; 256]) {
+    const D: u32 = 13;
+    // The rounding of the reference implementation leaves `r0` in `(-2^12, 2^12]`.
+    let mut r1 = [0u32; 256];
+    let mut r0 = [0u32; 256];
+    for ((r1, r0), x) in r1.iter_mut().zip(&mut r0).zip(x) {
+        *r1 = (x.0 + (1 << (D - 1)) - 1) >> D;
+        *r0 = x.0.wrapping_sub(*r1 << D);
+    }
+    let mut negative = r0.map(|r| (r.cast_signed() >> 31).cast_unsigned());
+    core::hint::black_box(&mut negative);
+    for (r, n) in r0.iter_mut().zip(negative) {
+        *r = r.wrapping_add(n & BaseField::Q);
+    }
+    (r1, r0)
+}
+
 pub(crate) trait Decompose {
     fn decompose<TwoGamma2: Unsigned>(self) -> (Elem, Elem);
 }
@@ -287,14 +306,11 @@ impl AlgebraExt for Polynomial {
     }
 
     fn power2round(&self) -> (Self, Self) {
-        let mut r1 = Self::default();
-        let mut r0 = Self::default();
-
-        for (i, x) in self.0.iter().enumerate() {
-            (r1.0[i], r0.0[i]) = x.power2round();
-        }
-
-        (r1, r0)
+        let (r1, r0) = power2round_array(self.0.as_ref());
+        (
+            Self(r1.map(Elem::new).into()),
+            Self(r0.map(Elem::new).into()),
+        )
     }
 
     fn high_bits<TwoGamma2: Unsigned>(&self) -> Self {
@@ -589,6 +605,28 @@ pub(crate) mod test {
             let r0 = spec_mod_plus_minus(x, 1 << 13);
             let expected = (elem((x - r0) >> 13), elem(r0));
             assert_eq!(elem(x).power2round(), expected, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn polynomial_power2round_matches_fips204_for_every_field_element() {
+        let mut next = 0;
+        while next < Q {
+            let p = Polynomial::new(Array::from_fn(|_| {
+                let x = next.min(Q - 1);
+                next += 1;
+                elem(x)
+            }));
+            let (r1, r0) = p.power2round();
+            for ((x, r1), r0) in p.0.iter().zip(r1.0.iter()).zip(r0.0.iter()) {
+                let x = i64::from(x.0);
+                let expected = spec_mod_plus_minus(x, 1 << 13);
+                assert_eq!(
+                    (*r1, *r0),
+                    (elem((x - expected) >> 13), elem(expected)),
+                    "x = {x}"
+                );
+            }
         }
     }
 }
