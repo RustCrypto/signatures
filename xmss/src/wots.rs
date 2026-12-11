@@ -1,5 +1,5 @@
 use crate::error::XmssResult;
-use crate::hash::{addr_to_bytes, prf_keygen, thash_f};
+use crate::hash::{PubSeed, addr_to_bytes, prf_keygen, thash_f};
 use crate::hash_address::{set_chain_addr, set_hash_addr, set_key_and_mask};
 use crate::params::XmssParams;
 use crate::utils::ull_to_bytes;
@@ -9,7 +9,7 @@ fn expand_seed(
     params: &XmssParams,
     outseeds: &mut [u8],
     inseed: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -17,7 +17,7 @@ fn expand_seed(
 
     set_hash_addr(addr, 0);
     set_key_and_mask(addr, 0);
-    buf[..n].copy_from_slice(&pub_seed[..n]);
+    buf[..n].copy_from_slice(&pub_seed.as_bytes()[..n]);
 
     for i in 0..params.wots_len {
         set_chain_addr(addr, i);
@@ -40,7 +40,7 @@ fn gen_chain(
     input: &[u8],
     start: u32,
     steps: u32,
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -109,7 +109,7 @@ pub fn wots_pkgen(
     params: &XmssParams,
     pk: &mut [u8],
     seed: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -141,7 +141,7 @@ pub fn wots_sign(
     sig: &mut [u8],
     msg: &[u8],
     seed: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -175,7 +175,7 @@ pub fn wots_pk_from_sig(
     pk: &mut [u8],
     sig: &[u8],
     msg: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;

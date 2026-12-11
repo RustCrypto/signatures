@@ -1,7 +1,7 @@
 use subtle::ConstantTimeEq;
 
 use crate::error::{Error, XmssResult};
-use crate::hash::{hash_message, thash_h};
+use crate::hash::{PubSeed, hash_message, thash_h};
 use crate::hash_address::*;
 use crate::params::XmssParams;
 use crate::utils::bytes_to_ull;
@@ -13,7 +13,7 @@ fn l_tree(
     params: &XmssParams,
     leaf: &mut [u8],
     wots_pk: &mut [u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -61,7 +61,7 @@ fn compute_root(
     leaf: &[u8],
     mut leafidx: u32,
     auth_path: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     addr: &mut [u32; 8],
 ) -> XmssResult<()> {
     let n = params.n as usize;
@@ -106,7 +106,7 @@ pub fn gen_leaf_wots(
     params: &XmssParams,
     leaf: &mut [u8],
     sk_seed: &[u8],
-    pub_seed: &[u8],
+    pub_seed: &PubSeed<'_>,
     ltree_addr: &mut [u32; 8],
     ots_addr: &mut [u32; 8],
 ) -> XmssResult<()> {
@@ -126,7 +126,7 @@ pub fn xmssmt_core_sign_open(
 ) -> XmssResult<()> {
     let n = params.n as usize;
     let pub_root = &pk[..n];
-    let pub_seed = &pk[n..2 * n];
+    let pub_seed = &PubSeed::new(params, &pk[n..2 * n]);
 
     let smlen = sm.len();
     if smlen < params.sig_bytes as usize {
