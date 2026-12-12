@@ -96,7 +96,7 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
                 u64::from_le_bytes(core::array::from_fn(|j| block[8 * i + j]))
             });
             #[cfg(feature = "zeroize")]
-            block.zeroize();
+            block[..].zeroize();
             state
         });
 
@@ -128,7 +128,9 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
 #[cfg(feature = "zeroize")]
 impl<B: Backend, const RATE: usize> Drop for Shake<B, RATE> {
     fn drop(&mut self) {
-        self.states.zeroize();
+        for state in &mut self.states {
+            state[..].zeroize();
+        }
     }
 }
 
@@ -160,8 +162,12 @@ fn sample_by_rejection<B: Backend, const RATE: usize, const FIRST: usize>(
 
     #[cfg(feature = "zeroize")]
     {
-        first.zeroize();
-        block.zeroize();
+        for bytes in &mut first {
+            bytes[..].zeroize();
+        }
+        for bytes in &mut block {
+            bytes[..].zeroize();
+        }
     }
 }
 
@@ -230,7 +236,7 @@ impl<Gamma1: MaskSamplingSize> Sampler for Mask<Gamma1> {
         let mut v = expand_mask_xof::<Gamma1>(seed, u16::from_le_bytes(nonce));
         *coeffs = Gamma1::unpack(&v).0.into();
         #[cfg(feature = "zeroize")]
-        v.zeroize();
+        v.as_mut_slice().zeroize();
     }
 
     fn sample_batch<B: Backend>(seed: &[u8], batch: &mut Batch<'_, B>) {
@@ -245,7 +251,9 @@ impl<Gamma1: MaskSamplingSize> Sampler for Mask<Gamma1> {
         }
 
         #[cfg(feature = "zeroize")]
-        packed.zeroize();
+        for bytes in &mut packed {
+            bytes.as_mut_slice().zeroize();
+        }
     }
 }
 
