@@ -116,8 +116,13 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
 
             for (output, state) in outputs.iter_mut().zip(&self.states) {
                 if let Some(block) = output.as_mut().chunks_mut(RATE).nth(index) {
-                    for (bytes, word) in block.chunks_mut(8).zip(state) {
-                        bytes.copy_from_slice(&word.to_le_bytes()[..bytes.len()]);
+                    // Whole words have a constant size, so their copies stay inline.
+                    let (words, rest) = block.as_chunks_mut::<8>();
+                    for (bytes, word) in words.iter_mut().zip(state) {
+                        *bytes = word.to_le_bytes();
+                    }
+                    if let Some(word) = state.get(words.len()) {
+                        rest.copy_from_slice(&word.to_le_bytes()[..rest.len()]);
                     }
                 }
             }
@@ -327,6 +332,31 @@ mod tests {
     #[test]
     fn batches_match_single_instances() {
         Keccak::new().with_backend(Batches);
+    }
+
+    struct PartialWord;
+
+    impl BackendClosure for PartialWord {
+        fn call_once<B: Backend>(self) {
+            const RATE: usize = SHAKE256_RATE;
+            const LEN: usize = 2 * RATE + 13;
+            let seed = seed::<32>(7);
+            let batch: Batch<'_, B> = Array::from_fn(|_| None);
+
+            let mut whole: Array<[u8; 3 * RATE], B::ParSize1600> = Array::from_fn(|_| [0; _]);
+            Shake::<B, RATE>::new(&seed, &batch).squeeze(&mut whole);
+            let mut partial: Array<[u8; LEN], B::ParSize1600> = Array::from_fn(|_| [0; LEN]);
+            Shake::<B, RATE>::new(&seed, &batch).squeeze(&mut partial);
+
+            for (partial, whole) in partial.iter().zip(&whole) {
+                assert_eq!(partial[..], whole[..LEN]);
+            }
+        }
+    }
+
+    #[test]
+    fn squeeze_ends_inside_a_word() {
+        Keccak::new().with_backend(PartialWord);
     }
 
     struct ShortFirstBuffers;
