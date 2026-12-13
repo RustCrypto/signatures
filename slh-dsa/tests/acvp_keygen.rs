@@ -34,11 +34,12 @@ struct TestFile {
 
 macro_rules! parameter_case {
     ($param:ident, $test_case:expr) => {{
-        let sk = SigningKey::<$param>::slh_keygen_internal(
+        let sk = SigningKey::<$param>::from_seeds(
             &$test_case.skSeed,
             &$test_case.skPrf,
             &$test_case.pkSeed,
-        );
+        )
+        .unwrap();
         let vk = sk.verifying_key();
         assert_eq!(sk.to_vec(), $test_case.sk);
         assert_eq!(vk.to_vec(), $test_case.pk);
