@@ -17,8 +17,26 @@ impl<P: XmssParams> PartialEq for XmssSig<P> {
 
 impl<P: XmssParams> Eq for XmssSig<P> {}
 
+impl<P: XmssParams> Default for XmssSig<P> {
+    fn default() -> Self {
+        Self {
+            sig: WotsSig::default(),
+            auth: Array::default(),
+        }
+    }
+}
+
 impl<P: XmssParams> XmssSig<P> {
     pub(crate) const SIZE: usize = WotsSig::<P>::SIZE + P::HPrime::USIZE * P::N::USIZE;
+
+    pub(crate) fn read_from(&mut self, buf: &[u8]) {
+        debug_assert!(buf.len() == Self::SIZE, "Xmss deserialize length mismatch");
+        let (wots, auth) = buf.split_at(WotsSig::<P>::SIZE);
+        self.sig.read_from(wots);
+        auth.chunks_exact(P::N::USIZE)
+            .zip(self.auth.iter_mut())
+            .for_each(|(buf, auth)| auth.copy_from_slice(buf));
+    }
 
     pub(crate) fn write_to(&self, buf: &mut [u8]) {
         debug_assert!(buf.len() == Self::SIZE, "Xmss serialize length mismatch");

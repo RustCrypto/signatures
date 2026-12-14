@@ -88,18 +88,18 @@ impl<P: ParameterSet> TryFrom<&[u8]> for Signature<P> {
         }
 
         let (rand_bytes, rest) = bytes.split_at(P::N::USIZE);
-        #[allow(deprecated)]
-        let randomizer = Array::clone_from_slice(rand_bytes);
-
         let (fors_bytes, ht_bytes) = rest.split_at(ForsSignature::<P>::SIZE);
-        let fors_sig = ForsSignature::try_from(fors_bytes).map_err(|()| Error::new())?;
-        let ht_sig = HypertreeSig::try_from(ht_bytes).map_err(|()| Error::new())?;
 
-        Ok(Signature {
-            randomizer,
-            fors_sig,
-            ht_sig,
-        })
+        // Decode in place, so the stack holds a single copy of the signature.
+        let mut sig = Signature {
+            randomizer: Array::default(),
+            fors_sig: ForsSignature::default(),
+            ht_sig: HypertreeSig::default(),
+        };
+        sig.randomizer.copy_from_slice(rand_bytes);
+        sig.fors_sig.read_from(fors_bytes);
+        sig.ht_sig.read_from(ht_bytes);
+        Ok(sig)
     }
 }
 

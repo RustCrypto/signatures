@@ -21,8 +21,21 @@ impl<P: WotsParams> PartialEq for WotsSig<P> {
 
 impl<P: WotsParams> Eq for WotsSig<P> {}
 
+impl<P: WotsParams> Default for WotsSig<P> {
+    fn default() -> Self {
+        Self(Array::default())
+    }
+}
+
 impl<P: WotsParams> WotsSig<P> {
     pub(crate) const SIZE: usize = P::N::USIZE * P::WotsSigLen::USIZE;
+
+    pub(crate) fn read_from(&mut self, buf: &[u8]) {
+        debug_assert!(buf.len() == Self::SIZE, "WOTS deserialize length mismatch");
+        buf.chunks_exact(P::N::USIZE)
+            .zip(self.0.iter_mut())
+            .for_each(|(buf, chunk)| chunk.copy_from_slice(buf));
+    }
 
     pub(crate) fn write_to(&self, buf: &mut [u8]) {
         debug_assert!(buf.len() == Self::SIZE, "WOTS+ serialize length mismatch");

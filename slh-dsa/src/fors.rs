@@ -20,6 +20,18 @@ impl<P: ForsParams> Eq for ForsMTSig<P> {}
 impl<P: ForsParams> ForsMTSig<P> {
     const SIZE: usize = P::N::USIZE + P::A::USIZE * P::N::USIZE;
 
+    fn read_from(&mut self, slice: &[u8]) {
+        debug_assert!(
+            slice.len() == Self::SIZE,
+            "FORS MT deserialize length mismatch"
+        );
+        let (sk, auth) = slice.split_at(P::N::USIZE);
+        self.sk.copy_from_slice(sk);
+        auth.chunks_exact(P::N::USIZE)
+            .zip(self.auth.iter_mut())
+            .for_each(|(buf, auth)| auth.copy_from_slice(buf));
+    }
+
     fn write_to(&self, slice: &mut [u8]) {
         debug_assert!(
             slice.len() == Self::SIZE,
@@ -102,6 +114,17 @@ impl<P: ForsParams> Default for ForsSignature<P> {
 
 impl<P: ForsParams> ForsSignature<P> {
     pub(crate) const SIZE: usize = P::K::USIZE * (P::A::USIZE + 1) * P::N::USIZE;
+
+    pub(crate) fn read_from(&mut self, slice: &[u8]) {
+        debug_assert!(
+            slice.len() == Self::SIZE,
+            "FORS deserialize length mismatch"
+        );
+        slice
+            .chunks_exact(ForsMTSig::<P>::SIZE)
+            .zip(self.0.iter_mut())
+            .for_each(|(buf, sig)| sig.read_from(buf));
+    }
 
     pub(crate) fn write_to(&self, slice: &mut [u8]) {
         debug_assert!(
@@ -244,6 +267,7 @@ pub(crate) trait ForsParams: HypertreeParams {
         }
     }
 
+    #[cfg(test)]
     fn fors_sign(
         &self,
         md: &Array<u8, Self::MD>,
@@ -251,6 +275,18 @@ pub(crate) trait ForsParams: HypertreeParams {
         adrs: &address::ForsTree,
     ) -> ForsSignature<Self> {
         let mut sig = ForsSignature::<Self>::default();
+        self.fors_sign_into(md, sk_seed, adrs, &mut sig);
+        sig
+    }
+
+    /// Writes the FORS signature into `sig`, avoiding a stack copy of the result.
+    fn fors_sign_into(
+        &self,
+        md: &Array<u8, Self::MD>,
+        sk_seed: &SkSeed<Self::N>,
+        adrs: &address::ForsTree,
+        sig: &mut ForsSignature<Self>,
+    ) {
         let indices = base_2b::<Self::K, Self::A>(md);
         for i in 0..Self::K::U32 {
             sig.0[i as usize].sk = self.fors_sk_gen(
@@ -264,7 +300,6 @@ pub(crate) trait ForsParams: HypertreeParams {
                     self.fors_node(sk_seed, (i << (Self::A::U32 - j)) + u32::from(s), j, adrs);
             }
         }
-        sig
     }
 
     fn fors_pk_from_sig(

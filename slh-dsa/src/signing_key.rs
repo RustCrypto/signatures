@@ -1,4 +1,6 @@
 use crate::address::{ForsTree, WotsHash};
+use crate::fors::ForsSignature;
+use crate::hypertree::HypertreeSig;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use crate::verifying_key::VerifyingKey;
@@ -183,16 +185,18 @@ impl<P: ParameterSet> SigningKey<P> {
         let digest = P::h_msg(&randomizer, pk_seed, &self.verifying_key.pk_root, msg);
         let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
         let adrs = ForsTree::new(idx_tree, idx_leaf);
-        let fors_sig = ht.fors_sign(md, sk_seed, &adrs);
 
-        let fors_pk = ht.fors_pk_from_sig(&fors_sig, md, &adrs);
-        let ht_sig = ht.ht_sign(&fors_pk, sk_seed, idx_tree, idx_leaf);
-
-        Signature {
+        // Build the signature in place, so the stack holds a single copy of it.
+        let mut sig = Signature {
             randomizer,
-            fors_sig,
-            ht_sig,
-        }
+            fors_sig: ForsSignature::default(),
+            ht_sig: HypertreeSig::default(),
+        };
+        ht.fors_sign_into(md, sk_seed, &adrs, &mut sig.fors_sig);
+
+        let fors_pk = ht.fors_pk_from_sig(&sig.fors_sig, md, &adrs);
+        ht.ht_sign_into(&fors_pk, sk_seed, idx_tree, idx_leaf, &mut sig.ht_sig);
+        sig
     }
 
     /// Implements [slh-sign] as defined in FIPS-205, using a context string.
