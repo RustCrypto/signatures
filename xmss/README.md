@@ -4,108 +4,55 @@
 [![Docs][docs-image]][docs-link]
 [![Build Status][build-image]][build-link]
 ![Apache2/MIT licensed][license-image]
-![Rust Version][rustc-image]
 [![Project Chat][chat-image]][chat-link]
 
-Pure Rust implementation of the XMSS (eXtended Merkle Signature Scheme)
-and XMSS^MT (Multi-Tree) signature schemes as described in [RFC 8391] and
-[NIST SP 800-208].
+Pure Rust, `no_std` implementation of the eXtended Merkle Signature Scheme (XMSS)
+and its multi-tree variant (XMSS^MT).
 
-## ⚠️ Security Warning
+The [`rfc`] module provides [RFC 8391] parameter sets. The [`nist`] module provides
+[NIST SP 800-208] parameter sets.
 
-The implementation contained in this crate has never been independently audited!
+## Security Notice
 
-USE AT YOUR OWN RISK!
+XMSS and XMSS^MT are stateful. Each signature consumes a one-time signing key.
+If you persist a signing key, persist its advanced state before releasing each signature.
+Restoring an earlier state or signing from multiple copies of the same state can reuse a
+one-time key and compromise security.
 
-## About
-
-XMSS is a stateful hash-based digital signature scheme that is believed to be
-resistant to attacks by quantum computers. It is standardized in [RFC 8391] and
-approved by NIST in [SP 800-208].
-
-This crate provides:
-
-- XMSS (single-tree) and XMSS^MT (multi-tree) signature schemes
-- SHA-256, SHA-512, SHAKE128, and SHAKE256 hash function support
-- 93 parameter sets covering tree heights of 10, 16, 20, 40, and 60
-- Hash output sizes of 192, 256, and 512 bits
-- Optional `serde` support for serialization/deserialization
-- Optional `pkcs8` support for PKCS#8/SPKI key encoding
-- `no_unsafe` code — zero `unsafe` blocks
-- Constant-time operations for signature verification
-- Automatic zeroization of secret key material on drop
+This implementation has never been independently audited.
 
 ## Usage
 
-```rust
-use xmss::{KeyPair, XmssSha2_10_256};
+This example uses the RFC 8391 XMSS-SHA2_10_256 parameter set. Generate each seed
+independently with a cryptographic random number generator.
 
-// Generate a key pair
-let mut kp = KeyPair::<XmssSha2_10_256>::generate(&mut rand::rng()).unwrap();
+```no_run
+use signature::{SignerMut, Verifier};
+use xmss::{SigningKey, rfc::XmssSha2_10_256};
 
-// Sign a message
-let message = b"test message";
-let signature = kp.signing_key().sign(message).unwrap();
-
-// Verify the signature and recover the message
-let recovered = kp.verifying_key().verify(&signature).unwrap();
-assert_eq!(recovered, message);
-
-// Detached signatures are also supported
-let signature = kp.signing_key().sign_detached(message).unwrap();
-kp.verifying_key().verify_detached(&signature, message).unwrap();
+fn sign_and_verify(private_seed: [u8; 32], prf_seed: [u8; 32], public_seed: [u8; 32]) {
+    let mut key = SigningKey::<XmssSha2_10_256>::new(
+        private_seed.into(),
+        prf_seed.into(),
+        public_seed.into(),
+        0,
+    );
+    let message = b"example";
+    let signature = key.try_sign(message).expect("sign message");
+    key.verifying_key
+        .verify(message, &signature)
+        .expect("verify signature");
+}
 ```
 
-## Supported Parameter Sets
+## Cargo Features
 
-### XMSS (Single-Tree)
+No features are enabled by default.
 
-| Parameter Set | Hash | n (bytes) | Tree Height | Max Signatures |
-|---|---|---|---|---|
-| `XmssSha2_10_256` | SHA-256 | 32 | 10 | 1,024 |
-| `XmssSha2_16_256` | SHA-256 | 32 | 16 | 65,536 |
-| `XmssSha2_20_256` | SHA-256 | 32 | 20 | 1,048,576 |
-| `XmssSha2_10_512` | SHA-512 | 64 | 10 | 1,024 |
-| `XmssSha2_16_512` | SHA-512 | 64 | 16 | 65,536 |
-| `XmssSha2_20_512` | SHA-512 | 64 | 20 | 1,048,576 |
-| `XmssSha2_10_192` | SHA-256 | 24 | 10 | 1,024 |
-| `XmssSha2_16_192` | SHA-256 | 24 | 16 | 65,536 |
-| `XmssSha2_20_192` | SHA-256 | 24 | 20 | 1,048,576 |
-| `XmssShake_10_256` | SHAKE128 | 32 | 10 | 1,024 |
-| `XmssShake_16_256` | SHAKE128 | 32 | 16 | 65,536 |
-| `XmssShake_20_256` | SHAKE128 | 32 | 20 | 1,048,576 |
-| `XmssShake_10_512` | SHAKE128 | 64 | 10 | 1,024 |
-| `XmssShake_16_512` | SHAKE128 | 64 | 16 | 65,536 |
-| `XmssShake_20_512` | SHAKE128 | 64 | 20 | 1,048,576 |
-| `XmssShake256_10_256` | SHAKE256 | 32 | 10 | 1,024 |
-| `XmssShake256_16_256` | SHAKE256 | 32 | 16 | 65,536 |
-| `XmssShake256_20_256` | SHAKE256 | 32 | 20 | 1,048,576 |
-| `XmssShake256_10_192` | SHAKE256 | 24 | 10 | 1,024 |
-| `XmssShake256_16_192` | SHAKE256 | 24 | 16 | 65,536 |
-| `XmssShake256_20_192` | SHAKE256 | 24 | 20 | 1,048,576 |
-
-### XMSS^MT (Multi-Tree)
-
-Multi-tree parameter sets follow the naming convention
-`Xmssmt[Hash]_[TotalHeight]_[Depth]_[Bits]`, e.g. `XmssmtSha2_20_2_256`.
-
-Total tree heights of 20, 40, and 60 are supported with depths of 2, 4, 8, 3,
-6, and 12 (where applicable), across SHA-256, SHA-512, SHAKE128, and SHAKE256
-hash functions.
-
-See the [API documentation][docs-link] for a complete list of all 72 XMSS^MT
-parameter sets.
-
-## Features
-
-| Feature | Description |
-|---|---|
-| `serde` | Enables `serde` serialization/deserialization via `serdect` |
-| `pkcs8` | Enables PKCS#8 and SPKI key encoding/decoding |
-
-## Minimum Supported Rust Version
-
-This crate requires **Rust 2024 edition**.
+- `spki` enables decoding verifying keys from SubjectPublicKeyInfo (SPKI).
+- `alloc` enables DER encoding of verifying keys when used with `spki`.
+- `rand_core` enables randomized signing and key generation from a caller-supplied RNG
+  through the `Generate` trait from `crypto-common`.
 
 ## License
 
@@ -131,12 +78,13 @@ dual licensed as above, without any additional terms or conditions.
 [build-image]: https://github.com/RustCrypto/signatures/actions/workflows/xmss.yml/badge.svg
 [build-link]: https://github.com/RustCrypto/signatures/actions/workflows/xmss.yml
 [license-image]: https://img.shields.io/badge/license-Apache2.0/MIT-blue.svg
-[rustc-image]: https://img.shields.io/badge/rustc-1.89+-blue.svg
 [chat-image]: https://img.shields.io/badge/zulip-join_chat-blue.svg
 [chat-link]: https://rustcrypto.zulipchat.com/#narrow/stream/260048-signatures
 
 [//]: # (links)
 
 [RustCrypto]: https://github.com/RustCrypto
+[`rfc`]: https://docs.rs/xmss/latest/xmss/rfc/
+[`nist`]: https://docs.rs/xmss/latest/xmss/nist/
 [RFC 8391]: https://www.rfc-editor.org/rfc/rfc8391
 [NIST SP 800-208]: https://csrc.nist.gov/pubs/sp/800/208/final
