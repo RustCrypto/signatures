@@ -24,58 +24,78 @@ use pkcs8::{
     spki::SignatureBitStringEncoding,
 };
 
+/// One N-byte node of an encoded signature.
+type Node<P> = Array<u8, <P as crate::hashes::HashSuite>::N>;
+
 #[derive(Debug, Clone)]
-/// A parsed SLH-DSA signature for a given parameter set
+/// An SLH-DSA signature for a given parameter set, held in its encoded form
 ///
-/// Note that this is a large stack-allocated value and may overflow the stack on
-/// small devices. The stack representation consumes `P::SigLen` bytes
+/// This is a `P::SigLen`-byte stack value. Verification reads the signature's
+/// components in place, so no other copy of it is made.
 ///
-/// There are no invariants maintained by this struct - every field is a hash value
+/// There are no invariants maintained by this struct - every byte is part of a hash value
 pub struct Signature<P: ParameterSet> {
-    pub(crate) randomizer: Array<u8, P::N>,
-    pub(crate) fors_sig: ForsSignature<P>,
-    pub(crate) ht_sig: HypertreeSig<P>,
+    bytes: Array<u8, P::SigLen>,
 }
 
 impl<P: ParameterSet> PartialEq for Signature<P> {
     fn eq(&self, other: &Self) -> bool {
-        self.randomizer == other.randomizer
-            && self.fors_sig == other.fors_sig
-            && self.ht_sig == other.ht_sig
+        self.bytes == other.bytes
     }
 }
 
 impl<P: ParameterSet> Eq for Signature<P> {}
 
 impl<P: ParameterSet> Signature<P> {
+    /// A signature with every byte zero, to be filled in by the signer.
+    pub(crate) fn zeroed() -> Self {
+        Self {
+            bytes: Array::default(),
+        }
+    }
+
+    /// The signature as N-byte nodes: the randomizer, the FORS signature, then
+    /// the hypertree signature. Every part of an SLH-DSA signature is a whole
+    /// number of nodes, so nothing is left over.
+    pub(crate) fn nodes(&self) -> &[Array<u8, P::N>] {
+        Array::slice_as_chunks(&self.bytes).0
+    }
+
+    /// Mutable view of [`Self::nodes`].
+    pub(crate) fn nodes_mut(&mut self) -> &mut [Array<u8, P::N>] {
+        Array::slice_as_chunks_mut(&mut self.bytes).0
+    }
+
+    /// Splits [`Self::nodes`] into the randomizer, FORS and hypertree parts.
+    pub(crate) fn parts(&self) -> (&Node<P>, &[Node<P>], &[Node<P>]) {
+        let (randomizer, rest) = self.nodes().split_first().expect("non-empty signature");
+        let (fors, ht) = rest.split_at(ForsSignature::<P>::NODES);
+        debug_assert_eq!(ht.len(), HypertreeSig::<P>::NODES);
+        (randomizer, fors, ht)
+    }
+
     #[cfg(feature = "alloc")]
     /// Serialize the signature to a `Vec<u8>` of length `P::SigLen`.
     pub fn to_vec(&self) -> alloc::vec::Vec<u8> {
-        let mut bytes = alloc::vec::Vec::with_capacity(P::SigLen::USIZE);
-        bytes.extend_from_slice(&self.randomizer);
-        bytes.extend_from_slice(&self.fors_sig.to_vec());
-        bytes.extend_from_slice(&self.ht_sig.to_vec());
-        debug_assert_eq!(bytes.len(), P::SigLen::USIZE);
-        bytes
+        self.bytes.to_vec()
     }
 
     /// Serialize the signature to a new stack-allocated array
-    /// This clones the underlying fields
+    /// This copies the signature
     pub fn to_bytes(&self) -> Array<u8, P::SigLen> {
-        let mut bytes = Array::<u8, P::SigLen>::default();
-        let r_size = P::N::USIZE;
-        let fors_size = ForsSignature::<P>::SIZE;
-        bytes[..r_size].copy_from_slice(&self.randomizer);
-        self.fors_sig
-            .write_to(&mut bytes[r_size..r_size + fors_size]);
-        self.ht_sig.write_to(&mut bytes[r_size + fors_size..]);
-        bytes
+        self.bytes.clone()
+    }
+}
+
+impl<P: ParameterSet> AsRef<[u8]> for Signature<P> {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
 impl<P: ParameterSet> core::hash::Hash for Signature<P> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.to_bytes().hash(state);
+        self.bytes.hash(state);
     }
 }
 
@@ -83,23 +103,8 @@ impl<P: ParameterSet> TryFrom<&[u8]> for Signature<P> {
     type Error = Error;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() != P::SigLen::USIZE {
-            return Err(Error::new()); // TODO: Real error
-        }
-
-        let (rand_bytes, rest) = bytes.split_at(P::N::USIZE);
-        let (fors_bytes, ht_bytes) = rest.split_at(ForsSignature::<P>::SIZE);
-
-        // Decode in place, so the stack holds a single copy of the signature.
-        let mut sig = Signature {
-            randomizer: Array::default(),
-            fors_sig: ForsSignature::default(),
-            ht_sig: HypertreeSig::default(),
-        };
-        sig.randomizer.copy_from_slice(rand_bytes);
-        sig.fors_sig.read_from(fors_bytes);
-        sig.ht_sig.read_from(ht_bytes);
-        Ok(sig)
+        let bytes = Array::try_from(bytes).map_err(|_| Error::new())?; // TODO: Real error
+        Ok(Self { bytes })
     }
 }
 
@@ -143,13 +148,21 @@ impl<P: ParameterSet> AssociatedAlgorithmIdentifier for Signature<P> {
 
 impl<P: ParameterSet> From<Signature<P>> for Array<u8, P::SigLen> {
     fn from(sig: Signature<P>) -> Array<u8, P::SigLen> {
-        sig.to_bytes()
+        sig.bytes
+    }
+}
+
+impl<P: ParameterSet> From<Array<u8, P::SigLen>> for Signature<P> {
+    fn from(bytes: Array<u8, P::SigLen>) -> Signature<P> {
+        Self { bytes }
     }
 }
 
 impl<P: ParameterSet> From<&Array<u8, P::SigLen>> for Signature<P> {
     fn from(bytes: &Array<u8, P::SigLen>) -> Signature<P> {
-        Signature::try_from(bytes.as_slice()).unwrap()
+        Self {
+            bytes: bytes.clone(),
+        }
     }
 }
 

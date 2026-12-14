@@ -80,16 +80,14 @@ impl<P: ParameterSet + VerifyingKeyLen> VerifyingKey<P> {
     ) -> Result<(), Error> {
         let pk_seed = &self.pk_seed;
         let ht = P::new_from_pk_seed(pk_seed);
-        let randomizer = &signature.randomizer;
-        let fors_sig = &signature.fors_sig;
-        let ht_sig = &signature.ht_sig;
+        let (randomizer, fors_sig, ht_sig) = signature.parts();
 
         let digest = P::h_msg(randomizer, pk_seed, &self.pk_root, msg);
         let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
 
         let adrs = ForsTree::new(idx_tree, idx_leaf);
-        let fors_pk = ht.fors_pk_from_sig(fors_sig, md, &adrs);
-        ht.ht_verify(&fors_pk, ht_sig, idx_tree, idx_leaf, &self.pk_root)
+        let fors_pk = ht.fors_pk_from_nodes(fors_sig, md, &adrs);
+        ht.ht_verify_nodes(&fors_pk, ht_sig, idx_tree, idx_leaf, &self.pk_root)
             .then_some(())
             .ok_or(Error::new())
     }

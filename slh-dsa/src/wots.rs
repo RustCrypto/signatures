@@ -11,7 +11,7 @@ const W: u32 = 16;
 const CK_LEN: usize = 3; // Length of a checksum in chunks
 
 #[derive(Clone, Debug)]
-pub(crate) struct WotsSig<P: WotsParams>(Array<Array<u8, P::N>, P::WotsSigLen>);
+pub(crate) struct WotsSig<P: WotsParams>(pub(crate) Array<Array<u8, P::N>, P::WotsSigLen>);
 
 impl<P: WotsParams> PartialEq for WotsSig<P> {
     fn eq(&self, other: &Self) -> bool {
@@ -30,13 +30,7 @@ impl<P: WotsParams> Default for WotsSig<P> {
 impl<P: WotsParams> WotsSig<P> {
     pub(crate) const SIZE: usize = P::N::USIZE * P::WotsSigLen::USIZE;
 
-    pub(crate) fn read_from(&mut self, buf: &[u8]) {
-        debug_assert!(buf.len() == Self::SIZE, "WOTS deserialize length mismatch");
-        buf.chunks_exact(P::N::USIZE)
-            .zip(self.0.iter_mut())
-            .for_each(|(buf, chunk)| chunk.copy_from_slice(buf));
-    }
-
+    #[cfg(test)]
     pub(crate) fn write_to(&self, buf: &mut [u8]) {
         debug_assert!(buf.len() == Self::SIZE, "WOTS+ serialize length mismatch");
 
@@ -115,12 +109,25 @@ pub(crate) trait WotsParams: HashSuite {
         WotsSig(sig)
     }
 
+    #[cfg(test)]
     fn wots_pk_from_sig(
         &self,
         sig: &WotsSig<Self>,
         m: &Array<u8, Self::N>,
         adrs: &address::WotsHash,
     ) -> Array<u8, Self::N> {
+        self.wots_pk_from_nodes(&sig.0, m, adrs)
+    }
+
+    /// Computes a WOTS+ public key from a signature given as `WotsSigLen` nodes,
+    /// read in place from the encoded signature.
+    fn wots_pk_from_nodes(
+        &self,
+        sig: &[Array<u8, Self::N>],
+        m: &Array<u8, Self::N>,
+        adrs: &address::WotsHash,
+    ) -> Array<u8, Self::N> {
+        debug_assert_eq!(sig.len(), Self::WotsSigLen::USIZE);
         let msg = base_2b::<Self::WotsMsgLen, U<LOG_W>>(m.as_slice());
         let csum = msg.iter().map(|&x| (1 << LOG_W) - 1 - x).sum::<u16>() << 4; // TODO: remove magic 4
         let csum_bytes = csum.to_be_bytes();
@@ -132,7 +139,7 @@ pub(crate) trait WotsParams: HashSuite {
         });
         let steps = Array::<u32, Self::WotsSigLen>::from_fn(|i| W - 1 - start[i]);
 
-        let mut tmp = sig.0.clone();
+        let mut tmp = Array::<Array<u8, Self::N>, Self::WotsSigLen>::from_fn(|i| sig[i].clone());
         self.f_chains(adrs, &mut tmp, &start, &steps);
 
         self.t(&adrs.pk_adrs(), &tmp)

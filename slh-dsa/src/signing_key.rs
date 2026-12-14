@@ -1,6 +1,5 @@
 use crate::address::{ForsTree, WotsHash};
 use crate::fors::ForsSignature;
-use crate::hypertree::HypertreeSig;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use crate::verifying_key::VerifyingKey;
@@ -186,16 +185,18 @@ impl<P: ParameterSet> SigningKey<P> {
         let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
         let adrs = ForsTree::new(idx_tree, idx_leaf);
 
-        // Build the signature in place, so the stack holds a single copy of it.
-        let mut sig = Signature {
-            randomizer,
-            fors_sig: ForsSignature::default(),
-            ht_sig: HypertreeSig::default(),
-        };
-        ht.fors_sign_into(md, sk_seed, &adrs, &mut sig.fors_sig);
+        // Build the signature in its encoded form, so the stack holds a single copy of it.
+        let mut sig = Signature::<P>::zeroed();
+        let (r, rest) = sig
+            .nodes_mut()
+            .split_first_mut()
+            .expect("non-empty signature");
+        *r = randomizer;
+        let (fors_sig, ht_sig) = rest.split_at_mut(ForsSignature::<P>::NODES);
+        ht.fors_sign_into(md, sk_seed, &adrs, fors_sig);
 
-        let fors_pk = ht.fors_pk_from_sig(&sig.fors_sig, md, &adrs);
-        ht.ht_sign_into(&fors_pk, sk_seed, idx_tree, idx_leaf, &mut sig.ht_sig);
+        let fors_pk = ht.fors_pk_from_nodes(fors_sig, md, &adrs);
+        ht.ht_sign_into(&fors_pk, sk_seed, idx_tree, idx_leaf, ht_sig);
         sig
     }
 

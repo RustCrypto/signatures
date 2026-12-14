@@ -26,14 +26,10 @@ impl<P: HypertreeParams> Default for HypertreeSig<P> {
 
 impl<P: HypertreeParams> HypertreeSig<P> {
     pub(crate) const SIZE: usize = XmssSig::<P>::SIZE * P::D::USIZE;
+    /// Number of N-byte nodes in an encoded hypertree signature.
+    pub(crate) const NODES: usize = XmssSig::<P>::NODES * P::D::USIZE;
 
-    pub(crate) fn read_from(&mut self, buf: &[u8]) {
-        debug_assert!(buf.len() == Self::SIZE, "HT deserialize length mismatch");
-        buf.chunks_exact(XmssSig::<P>::SIZE)
-            .zip(self.0.iter_mut())
-            .for_each(|(buf, sig)| sig.read_from(buf));
-    }
-
+    #[cfg(test)]
     pub(crate) fn write_to(&self, buf: &mut [u8]) {
         debug_assert!(
             buf.len() == Self::SIZE,
@@ -47,7 +43,9 @@ impl<P: HypertreeParams> HypertreeSig<P> {
             .for_each(|(buf, sig)| sig.write_to(buf));
     }
 
+    #[cfg(test)]
     #[cfg(feature = "alloc")]
+    #[cfg(test)]
     pub(crate) fn to_vec(&self) -> alloc::vec::Vec<u8> {
         let mut buf = alloc::vec![0u8; Self::SIZE];
         self.write_to(&mut buf);
@@ -82,27 +80,33 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
         idx_tree: u64,
         idx_leaf: u32,
     ) -> HypertreeSig<Self> {
-        let mut sig = HypertreeSig::default();
-        self.ht_sign_into(m, sk_seed, idx_tree, idx_leaf, &mut sig);
-        sig
+        let mut nodes = Array::<Array<u8, Self::N>, typenum::U2048>::default();
+        let nodes = &mut nodes[..HypertreeSig::<Self>::NODES];
+        self.ht_sign_into(m, sk_seed, idx_tree, idx_leaf, nodes);
+        HypertreeSig::try_from(Array::slice_as_flattened(nodes)).unwrap()
     }
 
-    /// Writes the hypertree signature into `sig`, avoiding a stack copy of the result.
+    /// Writes the hypertree signature into `sig` (`HypertreeSig::NODES` nodes, in
+    /// encoding order), so it is built directly in the final signature.
     fn ht_sign_into(
         &self,
         m: &Array<u8, Self::N>,
         sk_seed: &SkSeed<Self::N>,
         mut idx_tree: u64,
         mut idx_leaf: u32,
-        sig: &mut HypertreeSig<Self>,
+        sig: &mut [Array<u8, Self::N>],
     ) {
+        debug_assert_eq!(sig.len(), HypertreeSig::<Self>::NODES);
+        let mut layers = sig.chunks_exact_mut(XmssSig::<Self>::NODES);
         let mut adrs = WotsHash::default();
         // Currently no parameter set supports more than 2^64 trees
         // So tree_adrs_high is always unset
         adrs.tree_adrs_low.set(idx_tree);
 
-        sig.0[0] = self.xmss_sign(m, sk_seed, idx_leaf, &adrs);
-        let mut root = self.xmss_pk_from_sig(idx_leaf, &sig.0[0], m, &adrs);
+        let layer = layers.next().expect("D is at least 1");
+        self.xmss_sign(m, sk_seed, idx_leaf, &adrs)
+            .write_nodes(layer);
+        let mut root = self.xmss_pk_from_nodes(idx_leaf, layer, m, &adrs);
 
         for j in 1..Self::D::U32 {
             // H' least significant bits of idx_leaf. H' is always less than 32 in FIPS-205 parameter sets
@@ -114,25 +118,46 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
             adrs.layer_adrs.set(j);
             adrs.tree_adrs_low.set(idx_tree);
 
-            sig.0[j as usize] = self.xmss_sign(&root, sk_seed, idx_leaf, &adrs);
+            let layer = layers.next().expect("one layer per D");
+            self.xmss_sign(&root, sk_seed, idx_leaf, &adrs)
+                .write_nodes(layer);
             if j != Self::D::U32 - 1 {
-                root = self.xmss_pk_from_sig(idx_leaf, &sig.0[j as usize], &root, &adrs);
+                root = self.xmss_pk_from_nodes(idx_leaf, layer, &root, &adrs);
             }
         }
     }
 
+    #[cfg(test)]
     fn ht_verify(
         &self,
         m: &Array<u8, Self::N>,
         sig: &HypertreeSig<Self>,
+        idx_tree: u64,
+        idx_leaf: u32,
+        pk_root: &Array<u8, Self::N>,
+    ) -> bool {
+        let mut nodes = Array::<Array<u8, Self::N>, typenum::U2048>::default();
+        let nodes = &mut nodes[..HypertreeSig::<Self>::NODES];
+        sig.write_to(Array::slice_as_flattened_mut(nodes));
+        self.ht_verify_nodes(m, nodes, idx_tree, idx_leaf, pk_root)
+    }
+
+    /// Verifies a hypertree signature given as `HypertreeSig::NODES` nodes, read in place.
+    fn ht_verify_nodes(
+        &self,
+        m: &Array<u8, Self::N>,
+        sig: &[Array<u8, Self::N>],
         mut idx_tree: u64,
         mut idx_leaf: u32,
         pk_root: &Array<u8, Self::N>,
     ) -> bool {
+        debug_assert_eq!(sig.len(), HypertreeSig::<Self>::NODES);
+        let mut layers = sig.chunks_exact(XmssSig::<Self>::NODES);
         let mut adrs = WotsHash::default();
         adrs.tree_adrs_low.set(idx_tree);
 
-        let mut root = self.xmss_pk_from_sig(idx_leaf, &sig.0[0], m, &adrs);
+        let layer = layers.next().expect("D is at least 1");
+        let mut root = self.xmss_pk_from_nodes(idx_leaf, layer, m, &adrs);
 
         for j in 1..Self::D::U32 {
             // H' least significant bits of idx_leaf. H' is always less than 32 in FIPS-205 parameter sets
@@ -144,7 +169,8 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
             adrs.layer_adrs.set(j);
             adrs.tree_adrs_low.set(idx_tree);
 
-            root = self.xmss_pk_from_sig(idx_leaf, &sig.0[j as usize], &root, &adrs);
+            let layer = layers.next().expect("one layer per D");
+            root = self.xmss_pk_from_nodes(idx_leaf, layer, &root, &adrs);
         }
         &root == pk_root
     }

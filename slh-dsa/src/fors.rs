@@ -20,18 +20,7 @@ impl<P: ForsParams> Eq for ForsMTSig<P> {}
 impl<P: ForsParams> ForsMTSig<P> {
     const SIZE: usize = P::N::USIZE + P::A::USIZE * P::N::USIZE;
 
-    fn read_from(&mut self, slice: &[u8]) {
-        debug_assert!(
-            slice.len() == Self::SIZE,
-            "FORS MT deserialize length mismatch"
-        );
-        let (sk, auth) = slice.split_at(P::N::USIZE);
-        self.sk.copy_from_slice(sk);
-        auth.chunks_exact(P::N::USIZE)
-            .zip(self.auth.iter_mut())
-            .for_each(|(buf, auth)| auth.copy_from_slice(buf));
-    }
-
+    #[cfg(test)]
     fn write_to(&self, slice: &mut [u8]) {
         debug_assert!(
             slice.len() == Self::SIZE,
@@ -114,18 +103,10 @@ impl<P: ForsParams> Default for ForsSignature<P> {
 
 impl<P: ForsParams> ForsSignature<P> {
     pub(crate) const SIZE: usize = P::K::USIZE * (P::A::USIZE + 1) * P::N::USIZE;
+    /// Number of N-byte nodes in an encoded FORS signature.
+    pub(crate) const NODES: usize = P::K::USIZE * (P::A::USIZE + 1);
 
-    pub(crate) fn read_from(&mut self, slice: &[u8]) {
-        debug_assert!(
-            slice.len() == Self::SIZE,
-            "FORS deserialize length mismatch"
-        );
-        slice
-            .chunks_exact(ForsMTSig::<P>::SIZE)
-            .zip(self.0.iter_mut())
-            .for_each(|(buf, sig)| sig.read_from(buf));
-    }
-
+    #[cfg(test)]
     pub(crate) fn write_to(&self, slice: &mut [u8]) {
         debug_assert!(
             slice.len() == Self::SIZE,
@@ -138,7 +119,9 @@ impl<P: ForsParams> ForsSignature<P> {
             .for_each(|(i, c)| self.0[i].write_to(c));
     }
 
+    #[cfg(test)]
     #[cfg(feature = "alloc")]
+    #[cfg(test)]
     pub(crate) fn to_vec(&self) -> alloc::vec::Vec<u8> {
         let mut v = alloc::vec![0u8; Self::SIZE];
         self.write_to(&mut v);
@@ -274,46 +257,67 @@ pub(crate) trait ForsParams: HypertreeParams {
         sk_seed: &SkSeed<Self::N>,
         adrs: &address::ForsTree,
     ) -> ForsSignature<Self> {
-        let mut sig = ForsSignature::<Self>::default();
-        self.fors_sign_into(md, sk_seed, adrs, &mut sig);
-        sig
+        let mut nodes = Array::<Array<u8, Self::N>, typenum::U512>::default();
+        let nodes = &mut nodes[..ForsSignature::<Self>::NODES];
+        self.fors_sign_into(md, sk_seed, adrs, nodes);
+        ForsSignature::try_from(Array::slice_as_flattened(nodes)).unwrap()
     }
 
-    /// Writes the FORS signature into `sig`, avoiding a stack copy of the result.
+    /// Writes the FORS signature into `sig` (`ForsSignature::NODES` nodes, in
+    /// encoding order), so it is built directly in the final signature.
     fn fors_sign_into(
         &self,
         md: &Array<u8, Self::MD>,
         sk_seed: &SkSeed<Self::N>,
         adrs: &address::ForsTree,
-        sig: &mut ForsSignature<Self>,
+        sig: &mut [Array<u8, Self::N>],
     ) {
+        debug_assert_eq!(sig.len(), ForsSignature::<Self>::NODES);
         let indices = base_2b::<Self::K, Self::A>(md);
-        for i in 0..Self::K::U32 {
-            sig.0[i as usize].sk = self.fors_sk_gen(
+        for (i, tree) in (0..Self::K::U32).zip(sig.chunks_exact_mut(Self::A::USIZE + 1)) {
+            let (sk, auth) = tree.split_first_mut().expect("A + 1 nodes per tree");
+            *sk = self.fors_sk_gen(
                 sk_seed,
                 adrs,
                 (i << Self::A::U32) + u32::from(indices[i as usize]),
             );
             for j in 0..Self::A::U32 {
                 let s = (indices[i as usize] >> j) ^ 1;
-                sig.0[i as usize].auth[j as usize] =
+                auth[j as usize] =
                     self.fors_node(sk_seed, (i << (Self::A::U32 - j)) + u32::from(s), j, adrs);
             }
         }
     }
 
+    #[cfg(test)]
     fn fors_pk_from_sig(
         &self,
         sig: &ForsSignature<Self>,
         md: &Array<u8, Self::MD>,
         adrs: &address::ForsTree,
     ) -> Array<u8, Self::N> {
+        let mut nodes = Array::<Array<u8, Self::N>, typenum::U512>::default();
+        let nodes = &mut nodes[..ForsSignature::<Self>::NODES];
+        sig.write_to(Array::slice_as_flattened_mut(nodes));
+        self.fors_pk_from_nodes(nodes, md, adrs)
+    }
+
+    /// Computes the FORS public key from a signature given as `ForsSignature::NODES`
+    /// nodes (for each tree: the secret, then the authentication path), read in place.
+    fn fors_pk_from_nodes(
+        &self,
+        sig: &[Array<u8, Self::N>],
+        md: &Array<u8, Self::MD>,
+        adrs: &address::ForsTree,
+    ) -> Array<u8, Self::N> {
+        debug_assert_eq!(sig.len(), ForsSignature::<Self>::NODES);
         let mut adrs = adrs.clone();
         let indices = base_2b::<Self::K, Self::A>(md);
         let leaf = |tree: usize| (index(tree) << Self::A::U32) + u32::from(indices[tree]);
+        let node = |tree: usize, i: usize| &sig[tree * (Self::A::USIZE + 1) + i];
 
         // The trees are independent, so they are climbed together, one level per batch.
-        let mut roots = Array::<Array<u8, Self::N>, Self::K>::from_fn(|i| sig.0[i].sk.clone());
+        let mut roots = Array::<Array<u8, Self::N>, Self::K>::from_fn(|i| node(i, 0).clone());
         adrs.tree_height.set(0);
         self.f_many(
             &adrs,
@@ -330,7 +334,7 @@ pub(crate) trait ForsParams: HypertreeParams {
                 &adrs,
                 |adrs, tree| {
                     adrs.tree_index.set(leaf(tree) >> (j + 1));
-                    let auth = &sig.0[tree].auth[j as usize];
+                    let auth = node(tree, 1 + j as usize);
                     if (indices[tree] >> j) & 1 == 0 {
                         HInput::RightSibling(auth)
                     } else {

@@ -28,16 +28,18 @@ impl<P: XmssParams> Default for XmssSig<P> {
 
 impl<P: XmssParams> XmssSig<P> {
     pub(crate) const SIZE: usize = WotsSig::<P>::SIZE + P::HPrime::USIZE * P::N::USIZE;
+    /// Number of N-byte nodes in an encoded XMSS signature.
+    pub(crate) const NODES: usize = P::WotsSigLen::USIZE + P::HPrime::USIZE;
 
-    pub(crate) fn read_from(&mut self, buf: &[u8]) {
-        debug_assert!(buf.len() == Self::SIZE, "Xmss deserialize length mismatch");
-        let (wots, auth) = buf.split_at(WotsSig::<P>::SIZE);
-        self.sig.read_from(wots);
-        auth.chunks_exact(P::N::USIZE)
-            .zip(self.auth.iter_mut())
-            .for_each(|(buf, auth)| auth.copy_from_slice(buf));
+    /// Writes the signature into `nodes` (`Self::NODES` long), in encoding order.
+    pub(crate) fn write_nodes(&self, nodes: &mut [Array<u8, P::N>]) {
+        debug_assert_eq!(nodes.len(), Self::NODES);
+        let (wots, auth) = nodes.split_at_mut(P::WotsSigLen::USIZE);
+        wots.clone_from_slice(&self.sig.0);
+        auth.clone_from_slice(&self.auth);
     }
 
+    #[cfg(test)]
     pub(crate) fn write_to(&self, buf: &mut [u8]) {
         debug_assert!(buf.len() == Self::SIZE, "Xmss serialize length mismatch");
 
@@ -126,18 +128,36 @@ pub(crate) trait XmssParams: WotsParams + Sized {
         XmssSig { sig, auth }
     }
 
+    #[cfg(test)]
     fn xmss_pk_from_sig(
         &self,
         idx: u32,
         sig: &XmssSig<Self>,
         m: &Array<u8, Self::N>,
         adrs: &address::WotsHash,
-    ) -> Array<u8, Self::N>
-where {
+    ) -> Array<u8, Self::N> {
+        let mut nodes = Array::<Array<u8, Self::N>, typenum::U128>::default();
+        let nodes = &mut nodes[..XmssSig::<Self>::NODES];
+        sig.write_nodes(nodes);
+        self.xmss_pk_from_nodes(idx, nodes, m, adrs)
+    }
+
+    /// Computes an XMSS root from a signature given as `XmssSig::NODES` nodes
+    /// (the WOTS+ signature followed by the authentication path), read in place.
+    fn xmss_pk_from_nodes(
+        &self,
+        idx: u32,
+        sig: &[Array<u8, Self::N>],
+        m: &Array<u8, Self::N>,
+        adrs: &address::WotsHash,
+    ) -> Array<u8, Self::N> {
+        debug_assert_eq!(sig.len(), XmssSig::<Self>::NODES);
+        let (wots_sig, auth) = sig.split_at(Self::WotsSigLen::USIZE);
+
         let mut adrs = adrs.clone();
         adrs.key_pair_adrs.set(idx);
 
-        let mut node = self.wots_pk_from_sig(&sig.sig, m, &adrs);
+        let mut node = self.wots_pk_from_nodes(wots_sig, m, &adrs);
 
         let mut adrs = adrs.tree_adrs();
 
@@ -148,9 +168,9 @@ where {
             (idx, rem) = (idx >> 1, idx & 1);
             adrs.tree_index.set(idx);
             if rem == 0 {
-                node = self.h(&adrs, &node, &sig.auth[j as usize]);
+                node = self.h(&adrs, &node, &auth[j as usize]);
             } else {
-                node = self.h(&adrs, &sig.auth[j as usize], &node);
+                node = self.h(&adrs, &auth[j as usize], &node);
             }
         }
         node
