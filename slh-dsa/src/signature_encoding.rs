@@ -33,7 +33,10 @@ type Node<P> = Array<u8, <P as crate::hashes::HashSuite>::N>;
 /// This is a `P::SigLen`-byte stack value. Verification reads the signature's
 /// components in place, so no other copy of it is made.
 ///
-/// There are no invariants maintained by this struct - every byte is part of a hash value
+/// There are no invariants maintained by this struct - every byte is part of a hash value.
+/// A `&Signature` can be borrowed straight from a `&[u8]` or `&Array` of the encoded bytes
+/// with [`TryFrom`]/[`From`], without copying them.
+#[repr(transparent)]
 pub struct Signature<P: ParameterSet> {
     bytes: Array<u8, P::SigLen>,
 }
@@ -105,6 +108,24 @@ impl<P: ParameterSet> TryFrom<&[u8]> for Signature<P> {
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         let bytes = Array::try_from(bytes).map_err(|_| Error::new())?; // TODO: Real error
         Ok(Self { bytes })
+    }
+}
+
+impl<'a, P: ParameterSet> TryFrom<&'a [u8]> for &'a Signature<P> {
+    type Error = Error;
+
+    fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        let bytes = <&Array<u8, P::SigLen>>::try_from(bytes).map_err(|_| Error::new())?; // TODO: Real error
+        Ok(bytes.into())
+    }
+}
+
+impl<'a, P: ParameterSet> From<&'a Array<u8, P::SigLen>> for &'a Signature<P> {
+    fn from(bytes: &'a Array<u8, P::SigLen>) -> Self {
+        // SAFETY: `Signature<P>` is `repr(transparent)` over its only field, an
+        // `Array<u8, P::SigLen>`, so the two have the same size, alignment and
+        // layout, and every byte pattern is a valid signature.
+        unsafe { &*core::ptr::from_ref(bytes).cast::<Signature<P>>() }
     }
 }
 
@@ -217,11 +238,11 @@ impl SignatureLen for Sha2_256f {
 #[cfg(test)]
 mod tests {
     use crate::{
-        ParameterSet, SigningKey, hashes::*, signature_encoding::Signature,
+        ParameterSet, SigningKey, VerifyingKey, hashes::*, signature_encoding::Signature,
         util::macros::test_parameter_sets,
     };
     use hybrid_array::Array;
-    use signature::{SignatureEncoding, Signer};
+    use signature::{SignatureEncoding, Signer, Verifier};
 
     fn test_serialize_deserialize<P: ParameterSet>() {
         let mut rng = rand::rng();
@@ -239,6 +260,27 @@ mod tests {
     }
 
     test_parameter_sets!(test_serialize_deserialize);
+
+    fn test_borrow_from_bytes<P: ParameterSet>() {
+        let mut rng = rand::rng();
+        let sk = SigningKey::<P>::new(&mut rng);
+        let msg = b"Hello, world!";
+        let sig = sk.try_sign(msg).unwrap();
+        let sig_bytes = sig.to_bytes();
+
+        let borrowed = <&Signature<P>>::try_from(sig_bytes.as_slice()).unwrap();
+        assert_eq!(borrowed, &sig);
+        assert_eq!(borrowed.as_ref().as_ptr(), sig_bytes.as_ptr(), "no copy");
+        let vk: &VerifyingKey<P> = sk.as_ref();
+        assert!(vk.verify(msg, borrowed).is_ok());
+
+        let from_array: &Signature<P> = (&sig_bytes).into();
+        assert_eq!(from_array, &sig);
+
+        assert!(<&Signature<P>>::try_from(&sig_bytes[1..]).is_err());
+    }
+
+    test_parameter_sets!(test_borrow_from_bytes);
 
     #[cfg(feature = "alloc")]
     fn test_serialize_deserialize_vec<P: ParameterSet>() {
