@@ -172,7 +172,7 @@ where
         node: &Element<Self>,
         sibling: &Element<Self>,
     ) -> (Element<Self>, u32) {
-        let (left, right) = if index.is_multiple_of(2) {
+        let (left, right) = if index & 1 == 0 {
             (node, sibling)
         } else {
             (sibling, node)
