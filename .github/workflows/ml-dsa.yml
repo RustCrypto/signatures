@@ -35,8 +35,8 @@ jobs:
       - name: Check Cortex-M0 code generation on MSRV
         working-directory: ml-dsa/checkct
         run: |
-          rustup toolchain install 1.87.0 --profile minimal --target thumbv6m-none-eabi
-          rustup override set 1.87.0
+          rustup toolchain install 1.91.0 --profile minimal --target thumbv6m-none-eabi
+          rustup override set 1.91.0
           cp cortex-m0-msrv.toml .cargo/config.toml
           cargo checkct run --dir .. --timeout 120 --checks control-flow,memory-access,dividend,divisor
 
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        rust: [1.87.0, stable]
+        rust: [1.91.0, stable]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -59,7 +59,7 @@ jobs:
     strategy:
       matrix:
         rust:
-          - 1.87.0 # MSRV
+          - 1.91.0 # MSRV
           - stable
     steps:
       - uses: actions/checkout@v7
@@ -88,7 +88,7 @@ jobs:
           - thumbv7em-none-eabi
           - wasm32-unknown-unknown
         rust:
-          - 1.87.0 # MSRV
+          - 1.91.0 # MSRV
           - stable
     steps:
       - uses: actions/checkout@v7
