@@ -21,12 +21,6 @@ impl<P: WotsParams> PartialEq for WotsSig<P> {
 
 impl<P: WotsParams> Eq for WotsSig<P> {}
 
-impl<P: WotsParams> Default for WotsSig<P> {
-    fn default() -> Self {
-        Self(Array::default())
-    }
-}
-
 impl<P: WotsParams> WotsSig<P> {
     pub(crate) const SIZE: usize = P::N::USIZE * P::WotsSigLen::USIZE;
 
@@ -119,8 +113,6 @@ pub(crate) trait WotsParams: HashSuite {
         self.wots_pk_from_nodes(&sig.0, m, adrs)
     }
 
-    /// Computes a WOTS+ public key from a signature given as `WotsSigLen` nodes,
-    /// read in place from the encoded signature.
     fn wots_pk_from_nodes(
         &self,
         sig: &[Array<u8, Self::N>],

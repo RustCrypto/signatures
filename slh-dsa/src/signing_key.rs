@@ -1,5 +1,4 @@
 use crate::address::{ForsTree, WotsHash};
-use crate::fors::ForsSignature;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use crate::verifying_key::VerifyingKey;
@@ -185,14 +184,9 @@ impl<P: ParameterSet> SigningKey<P> {
         let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
         let adrs = ForsTree::new(idx_tree, idx_leaf);
 
-        // Build the signature in its encoded form, so the stack holds a single copy of it.
         let mut sig = Signature::<P>::zeroed();
-        let (r, rest) = sig
-            .nodes_mut()
-            .split_first_mut()
-            .expect("non-empty signature");
+        let (r, fors_sig, ht_sig) = sig.parts_mut();
         *r = randomizer;
-        let (fors_sig, ht_sig) = rest.split_at_mut(ForsSignature::<P>::NODES);
         ht.fors_sign_into(md, sk_seed, &adrs, fors_sig);
 
         let fors_pk = ht.fors_pk_from_nodes(fors_sig, md, &adrs);

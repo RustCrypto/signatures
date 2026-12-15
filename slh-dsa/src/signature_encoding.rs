@@ -6,7 +6,6 @@ use crate::{
         Sha2_128f, Sha2_128s, Sha2_192f, Sha2_192s, Sha2_256f, Sha2_256s, Shake128f, Shake192f,
         Shake192s, Shake256f, Shake256s,
     },
-    hypertree::HypertreeSig,
 };
 use ::signature::{Error, SignatureEncoding};
 use hybrid_array::{
@@ -24,18 +23,16 @@ use pkcs8::{
     spki::SignatureBitStringEncoding,
 };
 
-/// One N-byte node of an encoded signature.
 type Node<P> = Array<u8, <P as crate::hashes::HashSuite>::N>;
 
 #[derive(Debug, Clone)]
-/// An SLH-DSA signature for a given parameter set, held in its encoded form
+/// An SLH-DSA signature for a given parameter set
 ///
-/// This is a `P::SigLen`-byte stack value. Verification reads the signature's
-/// components in place, so no other copy of it is made.
+/// Note that this is a large stack-allocated value and may overflow the stack on
+/// small devices. The stack representation consumes `P::SigLen` bytes.
+/// Use `<&Signature<P>>::try_from` to borrow the encoded bytes instead of copying them.
 ///
-/// There are no invariants maintained by this struct - every byte is part of a hash value.
-/// A `&Signature` can be borrowed straight from a `&[u8]` or `&Array` of the encoded bytes
-/// with [`TryFrom`]/[`From`], without copying them.
+/// There are no invariants maintained by this struct - every byte is part of a hash value
 #[repr(transparent)]
 pub struct Signature<P: ParameterSet> {
     bytes: Array<u8, P::SigLen>,
@@ -50,30 +47,23 @@ impl<P: ParameterSet> PartialEq for Signature<P> {
 impl<P: ParameterSet> Eq for Signature<P> {}
 
 impl<P: ParameterSet> Signature<P> {
-    /// A signature with every byte zero, to be filled in by the signer.
     pub(crate) fn zeroed() -> Self {
         Self {
             bytes: Array::default(),
         }
     }
 
-    /// The signature as N-byte nodes: the randomizer, the FORS signature, then
-    /// the hypertree signature. Every part of an SLH-DSA signature is a whole
-    /// number of nodes, so nothing is left over.
-    pub(crate) fn nodes(&self) -> &[Array<u8, P::N>] {
-        Array::slice_as_chunks(&self.bytes).0
-    }
-
-    /// Mutable view of [`Self::nodes`].
-    pub(crate) fn nodes_mut(&mut self) -> &mut [Array<u8, P::N>] {
-        Array::slice_as_chunks_mut(&mut self.bytes).0
-    }
-
-    /// Splits [`Self::nodes`] into the randomizer, FORS and hypertree parts.
     pub(crate) fn parts(&self) -> (&Node<P>, &[Node<P>], &[Node<P>]) {
-        let (randomizer, rest) = self.nodes().split_first().expect("non-empty signature");
+        let (nodes, _) = Array::slice_as_chunks(&self.bytes);
+        let (randomizer, rest) = nodes.split_first().expect("non-empty signature");
         let (fors, ht) = rest.split_at(ForsSignature::<P>::NODES);
-        debug_assert_eq!(ht.len(), HypertreeSig::<P>::NODES);
+        (randomizer, fors, ht)
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&mut Node<P>, &mut [Node<P>], &mut [Node<P>]) {
+        let (nodes, _) = Array::slice_as_chunks_mut(&mut self.bytes);
+        let (randomizer, rest) = nodes.split_first_mut().expect("non-empty signature");
+        let (fors, ht) = rest.split_at_mut(ForsSignature::<P>::NODES);
         (randomizer, fors, ht)
     }
 
@@ -84,7 +74,6 @@ impl<P: ParameterSet> Signature<P> {
     }
 
     /// Serialize the signature to a new stack-allocated array
-    /// This copies the signature
     pub fn to_bytes(&self) -> Array<u8, P::SigLen> {
         self.bytes.clone()
     }
@@ -115,16 +104,14 @@ impl<'a, P: ParameterSet> TryFrom<&'a [u8]> for &'a Signature<P> {
     type Error = Error;
 
     fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
-        let bytes = <&Array<u8, P::SigLen>>::try_from(bytes).map_err(|_| Error::new())?; // TODO: Real error
+        let bytes = <&Array<u8, P::SigLen>>::try_from(bytes).map_err(|_| Error::new())?;
         Ok(bytes.into())
     }
 }
 
 impl<'a, P: ParameterSet> From<&'a Array<u8, P::SigLen>> for &'a Signature<P> {
     fn from(bytes: &'a Array<u8, P::SigLen>) -> Self {
-        // SAFETY: `Signature<P>` is `repr(transparent)` over its only field, an
-        // `Array<u8, P::SigLen>`, so the two have the same size, alignment and
-        // layout, and every byte pattern is a valid signature.
+        // SAFETY: `Signature` is `repr(transparent)` over `Array<u8, P::SigLen>`
         unsafe { &*core::ptr::from_ref(bytes).cast::<Signature<P>>() }
     }
 }
@@ -170,12 +157,6 @@ impl<P: ParameterSet> AssociatedAlgorithmIdentifier for Signature<P> {
 impl<P: ParameterSet> From<Signature<P>> for Array<u8, P::SigLen> {
     fn from(sig: Signature<P>) -> Array<u8, P::SigLen> {
         sig.bytes
-    }
-}
-
-impl<P: ParameterSet> From<Array<u8, P::SigLen>> for Signature<P> {
-    fn from(bytes: Array<u8, P::SigLen>) -> Signature<P> {
-        Self { bytes }
     }
 }
 

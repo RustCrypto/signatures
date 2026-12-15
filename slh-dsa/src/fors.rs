@@ -103,7 +103,6 @@ impl<P: ForsParams> Default for ForsSignature<P> {
 
 impl<P: ForsParams> ForsSignature<P> {
     pub(crate) const SIZE: usize = P::K::USIZE * (P::A::USIZE + 1) * P::N::USIZE;
-    /// Number of N-byte nodes in an encoded FORS signature.
     pub(crate) const NODES: usize = P::K::USIZE * (P::A::USIZE + 1);
 
     #[cfg(test)]
@@ -119,7 +118,6 @@ impl<P: ForsParams> ForsSignature<P> {
             .for_each(|(i, c)| self.0[i].write_to(c));
     }
 
-    #[cfg(test)]
     #[cfg(feature = "alloc")]
     #[cfg(test)]
     pub(crate) fn to_vec(&self) -> alloc::vec::Vec<u8> {
@@ -263,8 +261,6 @@ pub(crate) trait ForsParams: HypertreeParams {
         ForsSignature::try_from(Array::slice_as_flattened(nodes)).unwrap()
     }
 
-    /// Writes the FORS signature into `sig` (`ForsSignature::NODES` nodes, in
-    /// encoding order), so it is built directly in the final signature.
     fn fors_sign_into(
         &self,
         md: &Array<u8, Self::MD>,
@@ -302,8 +298,6 @@ pub(crate) trait ForsParams: HypertreeParams {
         self.fors_pk_from_nodes(nodes, md, adrs)
     }
 
-    /// Computes the FORS public key from a signature given as `ForsSignature::NODES`
-    /// nodes (for each tree: the secret, then the authentication path), read in place.
     fn fors_pk_from_nodes(
         &self,
         sig: &[Array<u8, Self::N>],

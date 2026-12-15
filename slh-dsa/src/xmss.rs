@@ -17,21 +17,10 @@ impl<P: XmssParams> PartialEq for XmssSig<P> {
 
 impl<P: XmssParams> Eq for XmssSig<P> {}
 
-impl<P: XmssParams> Default for XmssSig<P> {
-    fn default() -> Self {
-        Self {
-            sig: WotsSig::default(),
-            auth: Array::default(),
-        }
-    }
-}
-
 impl<P: XmssParams> XmssSig<P> {
     pub(crate) const SIZE: usize = WotsSig::<P>::SIZE + P::HPrime::USIZE * P::N::USIZE;
-    /// Number of N-byte nodes in an encoded XMSS signature.
     pub(crate) const NODES: usize = P::WotsSigLen::USIZE + P::HPrime::USIZE;
 
-    /// Writes the signature into `nodes` (`Self::NODES` long), in encoding order.
     pub(crate) fn write_nodes(&self, nodes: &mut [Array<u8, P::N>]) {
         debug_assert_eq!(nodes.len(), Self::NODES);
         let (wots, auth) = nodes.split_at_mut(P::WotsSigLen::USIZE);
@@ -142,8 +131,6 @@ pub(crate) trait XmssParams: WotsParams + Sized {
         self.xmss_pk_from_nodes(idx, nodes, m, adrs)
     }
 
-    /// Computes an XMSS root from a signature given as `XmssSig::NODES` nodes
-    /// (the WOTS+ signature followed by the authentication path), read in place.
     fn xmss_pk_from_nodes(
         &self,
         idx: u32,

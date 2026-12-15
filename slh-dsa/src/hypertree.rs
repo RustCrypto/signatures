@@ -18,15 +18,8 @@ impl<P: HypertreeParams> PartialEq for HypertreeSig<P> {
 
 impl<P: HypertreeParams> Eq for HypertreeSig<P> {}
 
-impl<P: HypertreeParams> Default for HypertreeSig<P> {
-    fn default() -> Self {
-        Self(Array::default())
-    }
-}
-
 impl<P: HypertreeParams> HypertreeSig<P> {
     pub(crate) const SIZE: usize = XmssSig::<P>::SIZE * P::D::USIZE;
-    /// Number of N-byte nodes in an encoded hypertree signature.
     pub(crate) const NODES: usize = XmssSig::<P>::NODES * P::D::USIZE;
 
     #[cfg(test)]
@@ -43,7 +36,6 @@ impl<P: HypertreeParams> HypertreeSig<P> {
             .for_each(|(buf, sig)| sig.write_to(buf));
     }
 
-    #[cfg(test)]
     #[cfg(feature = "alloc")]
     #[cfg(test)]
     pub(crate) fn to_vec(&self) -> alloc::vec::Vec<u8> {
@@ -86,8 +78,6 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
         HypertreeSig::try_from(Array::slice_as_flattened(nodes)).unwrap()
     }
 
-    /// Writes the hypertree signature into `sig` (`HypertreeSig::NODES` nodes, in
-    /// encoding order), so it is built directly in the final signature.
     fn ht_sign_into(
         &self,
         m: &Array<u8, Self::N>,
@@ -142,7 +132,6 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
         self.ht_verify_nodes(m, nodes, idx_tree, idx_leaf, pk_root)
     }
 
-    /// Verifies a hypertree signature given as `HypertreeSig::NODES` nodes, read in place.
     fn ht_verify_nodes(
         &self,
         m: &Array<u8, Self::N>,
