@@ -24,9 +24,9 @@ use digest::{
 #[cfg(feature = "spki")]
 mod spki_impl;
 #[cfg(feature = "spki")]
-pub use spki_impl::Spki;
-#[cfg(feature = "spki")]
 pub use spki;
+#[cfg(feature = "spki")]
+pub use spki_impl::Spki;
 
 pub mod merkle;
 pub mod winternitz;
