@@ -1,16 +1,20 @@
+#[cfg(test)]
+use crate::algebra::{AlgebraExt, Decompose};
 use crate::{
-    algebra::{AlgebraExt, BaseField, Decompose, Elem, Polynomial, Vector},
+    algebra::{BaseField, Elem, Polynomial, Vector, decompose_array, high_bits_array},
     param::{EncodedHint, SignatureParams},
 };
+#[cfg(test)]
 use ctutils::{Choice, CtEq, CtGt, CtSelect};
 use hybrid_array::{
     Array,
     typenum::{U256, Unsigned},
 };
-use module_lattice::{Field, MaybeBox, Truncate};
+use module_lattice::{Field, MaybeBox, Truncate, montgomery};
 
 /// Algorithm 39 `MakeHint`: computes hint bit indicating whether adding `z` to `r` alters the high
-/// bits of `r`.
+/// bits of `r`. Test reference for [`Hint::new`].
+#[cfg(test)]
 fn make_hint<TwoGamma2: Unsigned>(z: Elem, r: Elem) -> bool {
     let r1 = r.high_bits::<TwoGamma2>();
     let v1 = (r + z).high_bits::<TwoGamma2>();
@@ -20,7 +24,9 @@ fn make_hint<TwoGamma2: Unsigned>(z: Elem, r: Elem) -> bool {
 /// Algorithm 40 `UseHint`: returns the high bits of `r` adjusted according to hint `h`.
 ///
 /// All branches are replaced with constant-time selection to avoid
-/// leaking information about `r0` through branch timing.
+/// leaking information about `r0` through branch timing. Test reference for
+/// [`Hint::use_hint`].
+#[cfg(test)]
 #[allow(clippy::integer_division_remainder_used, reason = "params are public")]
 fn use_hint<TwoGamma2: Unsigned>(h: bool, r: Elem) -> Elem {
     let m: u32 = (BaseField::Q - 1) / TwoGamma2::U32;
@@ -43,6 +49,33 @@ fn use_hint<TwoGamma2: Unsigned>(h: bool, r: Elem) -> Elem {
     ))
 }
 
+/// Algorithm 39 `MakeHint` per coefficient. Out of line to keep its arrays off the signer's stack.
+#[inline(never)]
+fn make_hint_polynomial<TwoGamma2: Unsigned>(z: &Polynomial, r: &Polynomial) -> Array<bool, U256> {
+    let r1 = high_bits_array::<TwoGamma2>(r.0.as_ref());
+    let v1 = high_bits_array::<TwoGamma2>(montgomery::add(&r.0, &z.0).as_ref());
+    // Both are below 44, so the negated xor has its top bit set exactly when they differ.
+    Array::from_fn(|j| (r1[j] ^ v1[j]).wrapping_neg() >> 31 == 1)
+}
+
+/// Algorithm 40 `UseHint` per coefficient, with comparisons as 0 or 1 instead of selects. Out of
+/// line to keep its arrays off the verifier's stack.
+#[inline(never)]
+#[allow(clippy::integer_division_remainder_used, reason = "params are public")]
+fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &Polynomial) -> Polynomial {
+    let m = (BaseField::Q - 1) / TwoGamma2::U32;
+    let gamma2 = TwoGamma2::U32 / 2;
+    let (r1, r0) = decompose_array::<TwoGamma2>(r.0.as_ref());
+    Polynomial::new(Array::from_fn(|j| {
+        let hinted = u32::from(h[j]);
+        // r0 in (0, gamma2].
+        let up = u32::from(r0[j].wrapping_sub(1) < gamma2);
+        // r1 + 1 or r1 - 1, mod m.
+        let moved = r1[j] + hinted * (up + (1 - up) * (m - 1));
+        Elem::new(moved - m * u32::from(moved >= m))
+    }))
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Hint<P>(pub MaybeBox<Array<Array<bool, U256>, P::K>>)
 where
@@ -61,22 +94,11 @@ impl<P> Hint<P>
 where
     P: SignatureParams,
 {
+    /// Algorithm 39 `MakeHint` per coefficient.
     pub(crate) fn new(z: &Vector<P::K>, r: &Vector<P::K>) -> Self {
-        let zi = z.0.iter();
-        let ri = r.0.iter();
-
-        Self(MaybeBox::new(
-            zi.zip(ri)
-                .map(|(zv, rv)| {
-                    let zvi = zv.0.iter();
-                    let rvi = rv.0.iter();
-
-                    zvi.zip(rvi)
-                        .map(|(&z, &r)| make_hint::<P::TwoGamma2>(z, r))
-                        .collect()
-                })
-                .collect(),
-        ))
+        Self(MaybeBox::new(Array::from_fn(|i| {
+            make_hint_polynomial::<P::TwoGamma2>(&z.0[i], &r.0[i])
+        })))
     }
 
     pub(crate) fn hamming_weight(&self) -> usize {
@@ -87,23 +109,9 @@ where
     }
 
     pub(crate) fn use_hint(&self, r: &Vector<P::K>) -> Vector<P::K> {
-        let hi = self.0.iter();
-        let ri = r.0.iter();
-
-        Vector::new(
-            hi.zip(ri)
-                .map(|(hv, rv)| {
-                    let hvi = hv.iter();
-                    let rvi = rv.0.iter();
-
-                    Polynomial::new(
-                        hvi.zip(rvi)
-                            .map(|(&h, &r)| use_hint::<P::TwoGamma2>(h, r))
-                            .collect(),
-                    )
-                })
-                .collect(),
-        )
+        Vector::new(Array::from_fn(|i| {
+            use_hint_polynomial::<P::TwoGamma2>(&self.0[i], &r.0[i])
+        }))
     }
 
     pub(crate) fn bit_pack(&self) -> EncodedHint<P> {
@@ -165,7 +173,103 @@ where
 #[allow(clippy::integer_division_remainder_used, reason = "tests")]
 mod test {
     use super::*;
-    use crate::{MlDsa44, MlDsa65, ParameterSet};
+    use crate::{MlDsa44, MlDsa65, MlDsa87, ParameterSet};
+
+    /// `SplitMix64` with a fixed seed per test.
+    struct TestRng(u64);
+
+    impl TestRng {
+        fn below(&mut self, bound: u32) -> u32 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut x = self.0;
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            u32::try_from((x ^ (x >> 31)) % u64::from(bound)).expect("below bound")
+        }
+
+        /// Uniform, or within 3 of a `HighBits` boundary.
+        fn near_boundaries<P: SignatureParams>(&mut self) -> Vector<P::K> {
+            let (q, two_gamma2) = (BaseField::Q, P::TwoGamma2::U32);
+            Vector::new(Array::from_fn(|_| {
+                Polynomial::new(Array::from_fn(|_| {
+                    if self.below(2) == 0 {
+                        Elem::new(self.below(q))
+                    } else {
+                        let boundary = self.below(q / two_gamma2 + 1) * two_gamma2 + two_gamma2 / 2;
+                        Elem::new((boundary + q - 3 + self.below(7)) % q)
+                    }
+                }))
+            }))
+        }
+
+        /// Mostly `|z| < gamma2`, like `-c * t0`.
+        fn small<P: SignatureParams>(&mut self) -> Vector<P::K> {
+            let (q, two_gamma2) = (BaseField::Q, P::TwoGamma2::U32);
+            Vector::new(Array::from_fn(|_| {
+                Polynomial::new(Array::from_fn(|_| {
+                    if self.below(8) == 0 {
+                        Elem::new(self.below(q))
+                    } else {
+                        Elem::new((q - two_gamma2 / 2 + self.below(two_gamma2)) % q)
+                    }
+                }))
+            }))
+        }
+    }
+
+    /// `Hint::new` against the scalar `MakeHint`.
+    #[test]
+    fn hint_new_matches_make_hint() {
+        fn check<P: SignatureParams>(seed: u64) {
+            let mut rng = TestRng(seed);
+            for _ in 0..16 {
+                let (r, z) = (rng.near_boundaries::<P>(), rng.small::<P>());
+                let hint = Hint::<P>::new(&z, &r);
+                for i in 0..P::K::USIZE {
+                    for j in 0..256 {
+                        let expected = make_hint::<P::TwoGamma2>(z.0[i].0[j], r.0[i].0[j]);
+                        assert_eq!(
+                            hint.0[i][j], expected,
+                            "seed {seed:#x}, poly {i}, coefficient {j}"
+                        );
+                    }
+                }
+            }
+        }
+        check::<MlDsa44>(0x4844_0044);
+        check::<MlDsa65>(0x4844_0065);
+        check::<MlDsa87>(0x4844_0087);
+    }
+
+    /// `Hint::use_hint` against the scalar `UseHint`.
+    #[test]
+    fn use_hint_matches_scalar() {
+        fn check<P: SignatureParams>(seed: u64) {
+            let mut rng = TestRng(seed);
+            for _ in 0..16 {
+                let r = rng.near_boundaries::<P>();
+                let mut hint = Hint::<P>::default();
+                for row in hint.0.iter_mut() {
+                    for h in row.iter_mut() {
+                        *h = rng.below(2) == 1;
+                    }
+                }
+                let used = hint.use_hint(&r);
+                for i in 0..P::K::USIZE {
+                    for j in 0..256 {
+                        let expected = use_hint::<P::TwoGamma2>(hint.0[i][j], r.0[i].0[j]);
+                        assert_eq!(
+                            used.0[i].0[j], expected,
+                            "seed {seed:#x}, poly {i}, coefficient {j}"
+                        );
+                    }
+                }
+            }
+        }
+        check::<MlDsa44>(0x5548_0044);
+        check::<MlDsa65>(0x5548_0065);
+        check::<MlDsa87>(0x5548_0087);
+    }
 
     #[test]
     fn use_hint_arithmetic() {
