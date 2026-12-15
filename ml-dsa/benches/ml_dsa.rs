@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "benchmarks")]
 #![allow(missing_docs, reason = "benchmarks")]
 
+use chacha20::{ChaCha8Rng, rand_core::SeedableRng};
 use criterion::{Criterion, criterion_group, criterion_main};
 use ml_dsa::{
     B32, ExpandedSigningKey, Generate, Keypair, MlDsa65, Signature, SigningKey, VerifyingKey,
@@ -11,9 +12,10 @@ use ml_dsa::{
 /// ML-DSA benchmarks.
 #[allow(deprecated)] // TODO(tarcieri): stop using expanded signing keys
 fn criterion_benchmark(c: &mut Criterion) {
-    let xi = B32::generate();
-    let m = B32::generate();
-    let ctx = B32::generate();
+    let mut rng = ChaCha8Rng::from_seed([0; 32]);
+    let xi = B32::generate_from_rng(&mut rng);
+    let m = B32::generate_from_rng(&mut rng);
+    let ctx = B32::generate_from_rng(&mut rng);
 
     let kp = SigningKey::<MlDsa65>::from_seed(&xi);
     let sk = kp.expanded_key();
@@ -27,7 +29,7 @@ fn criterion_benchmark(c: &mut Criterion) {
     // Key generation
     c.bench_function("keygen", |b| {
         b.iter(|| {
-            let kp = SigningKey::<MlDsa65>::generate();
+            let kp = SigningKey::<MlDsa65>::generate_from_rng(&mut rng);
             let _sk_bytes = kp.expanded_key().to_expanded();
             let _vk_bytes = kp.verifying_key().encode();
         });
@@ -37,7 +39,7 @@ fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("sign", |b| {
         b.iter(|| {
             let sk = ExpandedSigningKey::<MlDsa65>::from_expanded(&sk_bytes);
-            let _sig = sk.sign_deterministic(&m, &ctx);
+            let _sig = sk.sign_randomized(&m, &ctx, &mut rng);
         });
     });
 
