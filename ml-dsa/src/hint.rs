@@ -58,22 +58,21 @@ fn make_hint_polynomial<TwoGamma2: Unsigned>(z: &Polynomial, r: &Polynomial) -> 
     Array::from_fn(|j| (r1[j] ^ v1[j]).wrapping_neg() >> 31 == 1)
 }
 
-/// Algorithm 40 `UseHint` per coefficient, with comparisons as 0 or 1 instead of selects. Out of
-/// line to keep its arrays off the verifier's stack.
+/// Algorithm 40 `UseHint` applied in place to one polynomial.
 #[inline(never)]
 #[allow(clippy::integer_division_remainder_used, reason = "params are public")]
-fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &Polynomial) -> Polynomial {
+fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polynomial) {
     let m = (BaseField::Q - 1) / TwoGamma2::U32;
     let gamma2 = TwoGamma2::U32 / 2;
     let (r1, r0) = decompose_array::<TwoGamma2>(r.0.as_ref());
-    Polynomial::new(Array::from_fn(|j| {
+    for (j, coeff) in r.0.iter_mut().enumerate() {
         let hinted = u32::from(h[j]);
         // r0 in (0, gamma2].
         let up = u32::from(r0[j].wrapping_sub(1) < gamma2);
         // r1 + 1 or r1 - 1, mod m.
         let moved = r1[j] + hinted * (up + (1 - up) * (m - 1));
-        Elem::new(moved - m * u32::from(moved >= m))
-    }))
+        *coeff = Elem::new(moved - m * u32::from(moved >= m));
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -108,10 +107,10 @@ where
             .sum()
     }
 
-    pub(crate) fn use_hint(&self, r: &Vector<P::K>) -> Vector<P::K> {
-        Vector::new(Array::from_fn(|i| {
-            use_hint_polynomial::<P::TwoGamma2>(&self.0[i], &r.0[i])
-        }))
+    pub(crate) fn use_hint(&self, r: &mut Vector<P::K>) {
+        for (hint, poly) in self.0.iter().zip(r.0.iter_mut()) {
+            use_hint_polynomial::<P::TwoGamma2>(hint, poly);
+        }
     }
 
     pub(crate) fn bit_pack(&self) -> EncodedHint<P> {
@@ -254,7 +253,8 @@ mod test {
                         *h = rng.below(2) == 1;
                     }
                 }
-                let used = hint.use_hint(&r);
+                let mut used = r.clone();
+                hint.use_hint(&mut used);
                 for i in 0..P::K::USIZE {
                     for j in 0..256 {
                         let expected = use_hint::<P::TwoGamma2>(hint.0[i][j], r.0[i].0[j]);

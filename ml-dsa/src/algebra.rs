@@ -127,22 +127,22 @@ pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 25
     (r1, r0)
 }
 
-/// Largest `|x mod+- q|`. Each mask array goes through a barrier, so no select depends on a
-/// coefficient.
+/// Largest `|x mod+- q|` in a chunk. The mask barriers discourage LLVM from
+/// introducing branches on coefficients during the reduction.
 #[inline(never)]
-fn infinity_norm_array(x: &[Elem; 256]) -> u32 {
+fn infinity_norm_chunk(x: &[Elem; 32]) -> u32 {
     let half = BaseField::Q >> 1;
     // All ones where x stands for x - q.
-    let mut upper: [u32; 256] =
+    let mut upper: [u32; 32] =
         core::array::from_fn(|i| (half.wrapping_sub(x[i].0).cast_signed() >> 31).cast_unsigned());
     core::hint::black_box(&mut upper);
-    let mut v: [u32; 256] =
+    let mut v: [u32; 32] =
         core::array::from_fn(|i| x[i].0 ^ ((x[i].0 ^ (BaseField::Q - x[i].0)) & upper[i]));
 
-    let mut len = 128;
+    let mut len = 16;
     while len > 0 {
         // All ones where v[i] < v[i + len]. Values are below 2^22.
-        let mut less = [0u32; 128];
+        let mut less = [0u32; 16];
         for i in 0..len {
             less[i] = (v[i].wrapping_sub(v[i + len]).cast_signed() >> 31).cast_unsigned();
         }
@@ -153,6 +153,10 @@ fn infinity_norm_array(x: &[Elem; 256]) -> u32 {
         len >>= 1;
     }
     v[0]
+}
+
+fn ct_max(a: u32, b: u32) -> u32 {
+    u32::ct_select(&b, &a, a.ct_gt(&b))
 }
 
 pub(crate) trait Decompose {
@@ -250,7 +254,9 @@ impl AlgebraExt for Polynomial {
     }
 
     fn infinity_norm(&self) -> u32 {
-        infinity_norm_array(self.0.as_ref())
+        // Reduce the 256 coefficients in eight chunks to bound stack usage.
+        let (chunks, _) = self.0.as_chunks::<32>();
+        chunks.iter().map(infinity_norm_chunk).fold(0, ct_max)
     }
 
     fn power2round(&self) -> (Self, Self) {
@@ -281,10 +287,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
     }
 
     fn infinity_norm(&self) -> u32 {
-        self.0
-            .iter()
-            .map(AlgebraExt::infinity_norm)
-            .fold(0, |acc, x| u32::ct_select(&x, &acc, acc.ct_gt(&x)))
+        self.0.iter().map(AlgebraExt::infinity_norm).fold(0, ct_max)
     }
 
     fn power2round(&self) -> (Self, Self) {
