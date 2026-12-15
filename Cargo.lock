@@ -1495,7 +1495,6 @@ name = "xmss"
 version = "0.1.0-pre.1"
 dependencies = [
  "const-hex",
- "criterion 0.8.2",
  "crypto-common",
  "hbss",
  "hybrid-array",
