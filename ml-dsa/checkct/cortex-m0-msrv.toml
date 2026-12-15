@@ -1,0 +1,9 @@
+# Run the existing probes against the MSRV's prebuilt Cortex-M0 core library.
+[build]
+target = "thumbv6m-none-eabi"
+rustflags = ["--cfg", "ml_dsa_checkct"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

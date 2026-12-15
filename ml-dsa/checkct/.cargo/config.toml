@@ -1,7 +1,7 @@
 [build]
 target = [
     "riscv32imac-unknown-none-elf",
-    #"thumbv6m-none-eabi", TODO(tarcieri): debug constant-time issues
+    "thumbv6m-none-eabi",
     "thumbv7m-none-eabi",
     "thumbv7em-none-eabihf",
     "x86_64-unknown-linux-gnu",
