@@ -47,6 +47,7 @@ pkcs8 = { version = "0.11", default-features = false, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
+chacha20 = { version = "0.10", features = ["rng"] }
 criterion = "0.7"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = { version = "0.4", features = ["serde"] }
