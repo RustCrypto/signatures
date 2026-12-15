@@ -32,7 +32,6 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 
 [dev-dependencies]
 const-hex = { version = "1", default-features = false }
-criterion = "0.8"
 
 [lints.rust]
 missing_docs = "deny"
