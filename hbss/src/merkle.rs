@@ -400,7 +400,7 @@ fn subtree_root_with<W: Scheme>(
             if stack_index == subtree_height {
                 return node;
             }
-            if index.is_multiple_of(2) {
+            if index & 1 == 0 {
                 stack[stack_index] = node;
                 break;
             }
