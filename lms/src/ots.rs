@@ -302,7 +302,7 @@ where
 #[derive(zeroize::ZeroizeOnDrop)]
 pub struct SigningKey<S: winternitz::Scheme> {
     /// The private key element.
-    pub priavte_key: Element<S>,
+    pub private_key: Element<S>,
     /// The verifying key derived from the private key and seed.
     #[zeroize(skip)]
     pub verifying_key: VerifyingKey<S>,
@@ -318,12 +318,12 @@ impl<S: winternitz::Scheme> Debug for SigningKey<S> {
 
 impl<S: winternitz::Scheme> SigningKey<S> {
     /// Creates a key from a uniformly random secret seed and public identifier.
-    pub fn new(priavte_key: Element<S>, public_seed: impl Into<Iv<S>>) -> Self {
+    pub fn new(private_key: Element<S>, public_seed: impl Into<Iv<S>>) -> Self {
         let public_seed = public_seed.into();
         let scheme = S::from_seed(&public_seed);
-        let root = scheme.verifying_key(&priavte_key);
+        let root = scheme.verifying_key(&private_key);
         Self {
-            priavte_key,
+            private_key,
             verifying_key: VerifyingKey {
                 seed: public_seed,
                 root,
@@ -360,7 +360,7 @@ impl<S: winternitz::Scheme + TypeCode> SigningKey<S> {
         let scheme = S::from_seed(&self.verifying_key.seed);
         let digest =
             message_digest::<S::Inner>(&self.verifying_key.seed, 0, &randomizer, &[message]);
-        let signature = scheme.sign(&self.priavte_key, &digest);
+        let signature = scheme.sign(&self.private_key, &digest);
         Ok(Signature {
             typecode: S::TYPECODE.into(),
             randomizer,
