@@ -339,7 +339,11 @@ where
             parameters: None,
         };
 
+        #[cfg(not(feature = "zeroize"))]
         let private_key = self.to_bytes();
+        #[cfg(feature = "zeroize")]
+        let private_key = zeroize::Zeroizing::new(self.to_bytes());
+
         let pkcs8_key =
             pkcs8::PrivateKeyInfoRef::new(algorithm_identifier, OctetStringRef::new(&private_key)?);
         Ok(der::SecretDocument::encode_msg(&pkcs8_key)?)
