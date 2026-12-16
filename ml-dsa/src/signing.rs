@@ -71,7 +71,8 @@ impl<P: MlDsaParams> SigningKey<P> {
         let s2 = expand_s::<P::K>(&rhop, P::Eta::ETA, P::L::USIZE);
 
         // Compute derived values
-        let As1_hat = &A_hat * &s1.ntt();
+        let s1_hat = s1.ntt();
+        let As1_hat = &A_hat * &s1_hat;
         let t = &As1_hat.ntt_inverse() + &s2;
 
         // Compress and encode
@@ -81,9 +82,20 @@ impl<P: MlDsaParams> SigningKey<P> {
         let tr: B64 = H::default().absorb(&enc).squeeze_new();
 
         #[cfg(feature = "alloc")]
-        let verifying_key = VerifyingKey::new(rho.clone(), t1, A_hat.clone(), Some(enc));
+        let verifying_key = VerifyingKey::new(rho.clone(), t1, A_hat.clone(), tr.clone());
 
-        let expanded_key = ExpandedSigningKey::new(rho, K, tr, s1, s2, t0, A_hat);
+        let expanded_key = ExpandedSigningKey {
+            s2_hat: s2.ntt(),
+            t0_hat: t0.ntt(),
+            rho,
+            K,
+            tr,
+            s1,
+            s2,
+            t0,
+            s1_hat,
+            A_hat,
+        };
 
         SigningKey {
             expanded_key: MaybeBox::new(expanded_key),
@@ -580,7 +592,8 @@ impl<P: MlDsaParams> signature::Keypair for ExpandedSigningKey<P> {
         /* Discard t0 */
         let (t1, _) = t.power2round();
 
-        VerifyingKey::new(self.rho.clone(), t1, self.A_hat.clone(), None)
+        let tr = VerifyingKey::<P>::hash_encoding(&self.rho, &t1);
+        VerifyingKey::new(self.rho.clone(), t1, self.A_hat.clone(), tr)
     }
 }
 
