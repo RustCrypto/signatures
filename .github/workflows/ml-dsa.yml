@@ -55,9 +55,12 @@ jobs:
       - run: ./checkct/cortex-m3/check.sh
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
         rust:
           - 1.91.0 # MSRV
           - stable

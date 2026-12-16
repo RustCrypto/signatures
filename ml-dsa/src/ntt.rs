@@ -2,8 +2,18 @@ use crate::algebra::{BaseField, NttPolynomial, NttVector, Polynomial, Vector};
 use core::slice;
 use module_lattice::{
     ArraySize, Field, FullySplitNtt, MultiplyNtt,
-    montgomery::{self, MontgomeryField, Params, Zetas},
+    montgomery::{self, MontgomeryField, Params},
 };
+
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
+use module_lattice::montgomery::Zetas;
 
 // TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
 // https://github.com/rust-lang/rust/issues/160301
@@ -13,6 +23,14 @@ mod avx2;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 cpufeatures::new!(avx2_cpuid, "avx2");
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+#[path = "ntt/neon.rs"]
+mod neon;
 
 impl MontgomeryField for BaseField {
     type Lane = i32;
@@ -27,6 +45,14 @@ impl MontgomeryField for BaseField {
 }
 
 // FIPS 204 uses zeta = 1753 and all eight butterfly layers.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 const ZETAS: Zetas<i32, 256> = Zetas::<i32, 256>::new(BaseField::MONTGOMERY, 1753);
 
 pub(crate) trait Ntt {
@@ -46,6 +72,18 @@ impl Ntt for Polynomial {
             return NttPolynomial::new(unsafe { avx2::ntt(&self.0) });
         }
 
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        return NttPolynomial::new(neon::ntt(&self.0));
+
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )))]
         NttPolynomial::new(montgomery::ntt(&self.0, &ZETAS))
     }
 }
@@ -76,6 +114,18 @@ impl NttInverse for NttPolynomial {
             return Polynomial::new(unsafe { avx2::ntt_inverse(&self.0) });
         }
 
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        return Polynomial::new(neon::ntt_inverse(&self.0));
+
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )))]
         Polynomial::new(montgomery::ntt_inverse(&self.0, &ZETAS))
     }
 }
