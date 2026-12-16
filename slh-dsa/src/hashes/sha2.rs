@@ -328,3 +328,77 @@ impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U32, U49, F, H> {
     const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_256_F;
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SigningKey;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use digest::block_api::{BlockSizeUser, BufferKindUser, CtOutWrapper, Eager, OutputSizeUser};
+    use digest::{HashMarker, Output};
+    use sha2::block_api::Sha256VarCore;
+
+    static COMPRESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+    type InnerCore = CtOutWrapper<Sha256VarCore, U32>;
+
+    /// SHA-256 core that counts its compressions, standing in for a third-party implementation.
+    #[derive(Clone, Default)]
+    struct CountingCore(InnerCore);
+
+    impl HashMarker for CountingCore {}
+
+    impl BlockSizeUser for CountingCore {
+        type BlockSize = <InnerCore as BlockSizeUser>::BlockSize;
+    }
+
+    impl BufferKindUser for CountingCore {
+        type BufferKind = Eager;
+    }
+
+    impl OutputSizeUser for CountingCore {
+        type OutputSize = U32;
+    }
+
+    impl UpdateCore for CountingCore {
+        fn update_blocks(&mut self, blocks: &[Block<Self>]) {
+            COMPRESSIONS.fetch_add(blocks.len(), Ordering::Relaxed);
+            self.0.update_blocks(blocks);
+        }
+    }
+
+    impl FixedOutputCore for CountingCore {
+        fn finalize_fixed_core(&mut self, buffer: &mut Buffer<Self>, out: &mut Output<Self>) {
+            COMPRESSIONS.fetch_add(1, Ordering::Relaxed);
+            self.0.finalize_fixed_core(buffer, out);
+        }
+    }
+
+    digest::buffer_fixed!(
+        struct CountingSha256(CountingCore);
+        impl: BaseFixedTraits Default Clone HashMarker;
+    );
+
+    #[test]
+    fn custom_sha256_matches_sha2_128f() {
+        let sk_seed = [1u8; 16];
+        let sk_prf = [2u8; 16];
+        let pk_seed = [3u8; 16];
+        let msg: &[u8] = b"custom digest";
+
+        let expected = SigningKey::<Sha2_128f>::slh_keygen_internal(&sk_seed, &sk_prf, &pk_seed)
+            .slh_sign_internal(&[msg], None);
+
+        let before = COMPRESSIONS.load(Ordering::Relaxed);
+        let sk =
+            SigningKey::<Sphincs<U16, U34, CountingSha256, CountingSha256>>::slh_keygen_internal(
+                &sk_seed, &sk_prf, &pk_seed,
+            );
+        let sig = sk.slh_sign_internal(&[msg], None);
+
+        assert!(COMPRESSIONS.load(Ordering::Relaxed) > before);
+        assert_eq!(sig.to_bytes(), expected.to_bytes());
+        sk.as_ref()
+            .slh_verify_internal(&[msg], &sig)
+            .expect("custom digest signature verifies");
+    }
+}
