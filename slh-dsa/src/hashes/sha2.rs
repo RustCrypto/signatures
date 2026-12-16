@@ -79,8 +79,9 @@ fn hash_from_state<'a, D: EagerHash, N: ArraySize>(
 /// `F` computes `F` and `PRF`; `H` computes `H`, `T_l`, `H_msg` and `PRF_msg` (through
 /// HMAC and MGF1). Follows section 11.2 of FIPS-205, where category 1 uses SHA-256 for
 /// both and categories 3 and 5 use SHA-256 and SHA-512 respectively. Any other
-/// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware.
-#[derive(Clone)]
+/// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware. The
+/// parameter sets keep the SHA2 names and OIDs, so a plugged-in hash must compute SHA-256 or
+/// SHA-512 respectively.
 pub struct Sphincs<N, M, F: EagerHash, H: EagerHash> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
@@ -88,6 +89,17 @@ pub struct Sphincs<N, M, F: EagerHash, H: EagerHash> {
     f_state: F::Core,
     /// State of `H` after `PK.seed` padded to one block.
     h_state: H::Core,
+}
+
+impl<N, M, F: EagerHash, H: EagerHash> Clone for Sphincs<N, M, F, H> {
+    fn clone(&self) -> Self {
+        Self {
+            _n: core::marker::PhantomData,
+            _m: core::marker::PhantomData,
+            f_state: self.f_state.clone(),
+            h_state: self.h_state.clone(),
+        }
+    }
 }
 
 impl<N, M, F: EagerHash, H: EagerHash> Debug for Sphincs<N, M, F, H> {
