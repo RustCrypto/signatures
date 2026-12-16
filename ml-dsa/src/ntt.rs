@@ -5,6 +5,15 @@ use module_lattice::{
     montgomery::{self, MontgomeryField, Params, Zetas},
 };
 
+// TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
+// https://github.com/rust-lang/rust/issues/160301
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[path = "ntt/avx2.rs"]
+mod avx2;
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+cpufeatures::new!(avx2_cpuid, "avx2");
+
 impl MontgomeryField for BaseField {
     type Lane = i32;
     const MONTGOMERY: Params<i32> = Params::<i32>::new(Self::Q);
@@ -30,6 +39,13 @@ impl Ntt for Polynomial {
 
     // FIPS 204 Algorithm 41
     fn ntt(&self) -> Self::Output {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if avx2_cpuid::get() {
+            #[allow(unsafe_code)]
+            // SAFETY: AVX2 support was detected above.
+            return NttPolynomial::new(unsafe { avx2::ntt(&self.0) });
+        }
+
         NttPolynomial::new(montgomery::ntt(&self.0, &ZETAS))
     }
 }
@@ -53,6 +69,13 @@ impl NttInverse for NttPolynomial {
 
     // FIPS 204 Algorithm 42
     fn ntt_inverse(&self) -> Self::Output {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if avx2_cpuid::get() {
+            #[allow(unsafe_code)]
+            // SAFETY: AVX2 support was detected above.
+            return Polynomial::new(unsafe { avx2::ntt_inverse(&self.0) });
+        }
+
         Polynomial::new(montgomery::ntt_inverse(&self.0, &ZETAS))
     }
 }
@@ -133,6 +156,35 @@ mod test {
         let f_hat_g_hat = &f_hat * &g_hat;
         let fg_unhat = f_hat_g_hat.ntt_inverse();
         assert_eq!(fg, fg_unhat);
+    }
+
+    #[test]
+    fn ntt_matches_the_kernel() {
+        const QL: u64 = BaseField::Q as u64;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Elem::new((state % QL) as Int)
+        };
+        let extremes = [
+            Array::from_fn(|_| Elem::new(0)),
+            Array::from_fn(|_| Elem::new(BaseField::Q - 1)),
+        ];
+        let inputs = extremes
+            .into_iter()
+            .chain((0..64).map(|_| Array::from_fn(|_| random())));
+        for input in inputs {
+            assert_eq!(
+                Polynomial::new(input).ntt().0,
+                montgomery::ntt(&input, &ZETAS)
+            );
+            assert_eq!(
+                NttPolynomial::new(input).ntt_inverse().0,
+                montgomery::ntt_inverse(&input, &ZETAS)
+            );
+        }
     }
 
     #[test]

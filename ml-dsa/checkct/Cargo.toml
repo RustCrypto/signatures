@@ -27,6 +27,10 @@ rand_core = "0.10"
 rand_core_09 = { package = "rand_core", version = "0.9" }
 rand_core_06 = { package = "rand_core", version = "0.6" }
 
+# The source-included `ntt` module detects AVX2 at run time.
+[target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
+cpufeatures = "0.3"
+
 # Source-included modules use the same feature cfgs as the library.
 [features]
 zeroize = ["ml-dsa/zeroize", "dep:zeroize"]

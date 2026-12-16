@@ -46,6 +46,9 @@ const-oid = { version = "0.10", features = ["db"], optional = true }
 pkcs8 = { version = "0.11", default-features = false, optional = true }
 zeroize = { workspace = true, optional = true }
 
+[target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
+cpufeatures = "0.3"
+
 [dev-dependencies]
 chacha20 = { version = "0.10", features = ["rng"] }
 criterion = "0.7"
