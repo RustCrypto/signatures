@@ -32,6 +32,43 @@ cpufeatures::new!(avx2_cpuid, "avx2");
 #[path = "ntt/neon.rs"]
 mod neon;
 
+/// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`, with pointwise products.
+fn dot_minus_portable(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    let sum = montgomery::pointwise_multiply_accumulate(a, b);
+    match minus {
+        Some((c, d)) => {
+            &sum - &montgomery::pointwise_multiply_accumulate(
+                slice::from_ref(c),
+                slice::from_ref(d),
+            )
+        }
+        None => sum,
+    }
+}
+
+/// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`: FIPS 204 Algorithm 45 over a
+/// row.
+pub(crate) fn dot_minus(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if avx2_cpuid::get() {
+        assert_eq!(a.len(), b.len(), "operands must have the same length");
+        // With the subtracted product, at most 256 products below `q^2` are summed.
+        assert!(a.len() < montgomery::pointwise_max_terms::<BaseField>());
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        return unsafe { avx2::dot_minus(a, b, minus) };
+    }
+    dot_minus_portable(a, b, minus)
+}
+
 impl MontgomeryField for BaseField {
     type Lane = i32;
     const MONTGOMERY: Params<i32> = Params::<i32>::new(Self::Q);
@@ -144,7 +181,7 @@ impl FullySplitNtt for BaseField {}
 impl MultiplyNtt for BaseField {
     // Algorithm 45 MultiplyNTT
     fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
-        montgomery::pointwise_multiply_accumulate(slice::from_ref(lhs), slice::from_ref(rhs))
+        dot_minus(slice::from_ref(lhs), slice::from_ref(rhs), None)
     }
 }
 
@@ -206,6 +243,34 @@ mod test {
         let f_hat_g_hat = &f_hat * &g_hat;
         let fg_unhat = f_hat_g_hat.ntt_inverse();
         assert_eq!(fg, fg_unhat);
+    }
+
+    #[test]
+    fn dot_minus_matches_portable() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Elem::new(u32::try_from(state >> 40).expect("24 bits") % BaseField::Q)
+        };
+        let f: [NttPolynomial; 16] = core::array::from_fn(|i| {
+            NttPolynomial::new(Array::from_fn(|_| {
+                if i < 4 {
+                    Elem::new(BaseField::Q - 1)
+                } else {
+                    random()
+                }
+            }))
+        });
+        for start in 0..8 {
+            for len in 0..8 {
+                let (a, b) = (&f[start..start + len], &f[start + 1..start + 1 + len]);
+                for minus in [None, Some((&f[start + 7], &f[start + 8]))] {
+                    assert_eq!(dot_minus(a, b, minus), dot_minus_portable(a, b, minus));
+                }
+            }
+        }
     }
 
     #[test]

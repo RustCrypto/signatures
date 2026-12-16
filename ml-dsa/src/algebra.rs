@@ -1,3 +1,4 @@
+use crate::ntt::dot_minus;
 use core::ops::Mul;
 use ctutils::{CtEq, CtGt, CtLt, CtSelect};
 use hybrid_array::{
@@ -39,9 +40,33 @@ impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
         NttVector::new(
             self.0
                 .iter()
-                .map(|row| montgomery::pointwise_multiply_accumulate(&row.0, &rhs.0))
+                .map(|row| dot_minus(&row.0, &rhs.0, None))
                 .collect(),
         )
+    }
+}
+
+impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
+    /// Row `i` of `self * v - c * t`, without reducing the two products separately.
+    pub(crate) fn mul_sub_row(
+        &self,
+        i: usize,
+        v: &NttVector<L>,
+        c: &NttPolynomial,
+        t: &NttPolynomial,
+    ) -> NttPolynomial {
+        dot_minus(&self.0[i].0, &v.0, Some((c, t)))
+    }
+
+    /// `self * v - c * t`, without reducing the two products separately.
+    #[cfg(test)]
+    pub(crate) fn mul_sub(
+        &self,
+        v: &NttVector<L>,
+        c: &NttPolynomial,
+        t: &NttVector<K>,
+    ) -> NttVector<K> {
+        NttVector::new(Array::from_fn(|i| self.mul_sub_row(i, v, c, &t.0[i])))
     }
 }
 
@@ -396,6 +421,30 @@ mod test {
     type Mod = <MlDsa65 as ParameterSet>::TwoGamma2;
     const MOD: u32 = Mod::U32;
     const MOD_ELEM: Elem = Elem::new(MOD);
+
+    #[test]
+    fn mul_sub_matches_separate_products() {
+        use hybrid_array::typenum::{U5, U6};
+
+        // Coefficients over the whole field, the largest included.
+        let mut state = 0x6d6c_2d64_7361_u64;
+        let mut poly = || {
+            NttPolynomial::new(Array::from_fn(|i| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let x = u32::try_from(state >> 33).expect("31 bits") % BaseField::Q;
+                Elem::new(if i % 64 == 0 { BaseField::Q - 1 } else { x })
+            }))
+        };
+        let mut vector5 = || NttVector::<U5>::new(Array::from_fn(|_| poly()));
+        let a = NttMatrix::<U6, U5>::from_fn(|_| vector5());
+        let v = vector5();
+        let c = poly();
+        let t = NttVector::<U6>::new(Array::from_fn(|_| poly()));
+
+        assert_eq!(a.mul_sub(&v, &c, &t), &(&a * &v) - &(&c * &t));
+    }
 
     #[test]
     fn mod_plus_minus() {

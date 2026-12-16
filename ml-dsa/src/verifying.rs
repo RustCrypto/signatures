@@ -117,11 +117,12 @@ impl<P: MlDsaParams> VerifyingKey<P> {
 
         let z_hat = sigma.z.ntt();
         let c_hat = c.ntt();
-        let Az_hat = &self.precomputed_values.A_hat * &z_hat;
-        // Reconstruct one polynomial at a time to avoid two temporary K-vectors.
+        // Reconstruct one polynomial at a time to avoid temporary K-vectors.
         let mut w1p = Vector::new(Array::from_fn(|i| {
-            let ct1_2d_hat = &c_hat * &self.precomputed_values.t1_2d_hat.0[i];
-            (&Az_hat.0[i] - &ct1_2d_hat).ntt_inverse()
+            self.precomputed_values
+                .A_hat
+                .mul_sub_row(i, &z_hat, &c_hat, &self.precomputed_values.t1_2d_hat.0[i])
+                .ntt_inverse()
         }));
         sigma.h.use_hint(&mut w1p);
 
