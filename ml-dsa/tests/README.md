@@ -1,10 +1,10 @@
 ML-DSA Test Vectors
 ===================
 
-The tests in this directory validate that our ML-RSA implementation successfully
+The tests in this directory validate that our ML-DSA implementation successfully
 validates the NIST test vectors.  The JSON test vector files are taken from the
 [NIST ACVP repository].  Specifically, `key-gen.json`, `sig-gen.json` and
-`sig-ver.json` are the "internal projection" files from the [ML-KEM key
+`sig-ver.json` are the "internal projection" files from the [ML-DSA key
 generation test directory][keyGen], [signature generation test
 directory][sigGen], and [signature verification test directory][sigVer],
 respectively.
