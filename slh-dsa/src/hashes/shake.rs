@@ -170,16 +170,27 @@ impl<N: ArraySize> BackendClosure for Chains<'_, N> {
         let n = N::USIZE / 8;
         let msg = n + ADRS;
         let template = template(self.pk_seed, n, n);
+        // Chains are handed out longest first, so the states finish close together instead of
+        // one long chain running alone at the end. `want` is the length being handed out and
+        // `next` scans for the next chain of that length.
+        let mut want = self.steps.iter().copied().max().unwrap_or(0);
         let mut next = 0;
 
         loop {
             let mut busy = false;
             for (lane, state) in lanes.iter_mut().zip(states.iter_mut()) {
                 if lane.is_none() {
-                    while next < self.vals.len() && self.steps[next] == 0 {
-                        next += 1;
+                    while want > 0 {
+                        while next < self.vals.len() && self.steps[next] != want {
+                            next += 1;
+                        }
+                        if next < self.vals.len() {
+                            break;
+                        }
+                        want -= 1;
+                        next = 0;
                     }
-                    if next < self.vals.len() {
+                    if want > 0 {
                         let mut adrs = self.adrs.clone();
                         adrs.chain_adrs
                             .set(next.try_into().expect("chain index is less than 2^32"));
