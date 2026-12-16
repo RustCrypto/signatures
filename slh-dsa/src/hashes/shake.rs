@@ -21,16 +21,17 @@ use const_oid::db::fips205;
 /// SHAKE256 rate in bytes.
 const RATE: usize = 136;
 
-/// Absorbs `PK.seed || ADRS || M` with the SHAKE256 padding into a fresh Keccak state.
+/// Absorbs `PK.seed || ADRS || M1 || M2` with the SHAKE256 padding into a fresh Keccak state.
 ///
-/// The input is at most 3 * 32 = 96 bytes, so it always fits in a single block.
-fn absorb(pk_seed: &[u8], adrs: &[u8], m: &[u8]) -> State1600 {
+/// The input is at most 4 * 32 = 128 bytes, so it always fits in a single block.
+fn absorb(pk_seed: &[u8], adrs: &[u8], m1: &[u8], m2: &[u8]) -> State1600 {
     let mut block = [0u8; RATE];
     let (seed_end, adrs_end) = (pk_seed.len(), pk_seed.len() + adrs.len());
-    let len = adrs_end + m.len();
+    let (m1_end, len) = (adrs_end + m1.len(), adrs_end + m1.len() + m2.len());
     block[..seed_end].copy_from_slice(pk_seed);
     block[seed_end..adrs_end].copy_from_slice(adrs);
-    block[adrs_end..len].copy_from_slice(m);
+    block[adrs_end..m1_end].copy_from_slice(m1);
+    block[m1_end..len].copy_from_slice(m2);
     block[len] = 0x1f;
     block[RATE - 1] |= 0x80;
 
@@ -69,12 +70,65 @@ impl<N: ArraySize> BackendClosure for PrfChains<'_, N> {
             for state in states.iter_mut().take(group.len()) {
                 adrs.chain_adrs.set(chain);
                 chain += 1;
-                *state = absorb(self.pk_seed, adrs.as_ref(), self.sk_seed);
+                *state = absorb(self.pk_seed, adrs.as_ref(), self.sk_seed, &[]);
             }
             par_f1600(&mut states);
             for (state, out) in states.iter().zip(group.iter_mut()) {
                 squeeze(state, out);
             }
+        }
+    }
+}
+
+/// Where the message of each hash in a [`Many`] batch comes from.
+enum Input<'a, N: ArraySize> {
+    /// The output slot itself, which is overwritten (`F`).
+    InPlace,
+    /// The same bytes for every hash (`PRF` with `SK.seed`).
+    Fixed(&'a [u8]),
+    /// Two adjacent values per hash (`H`).
+    Pairs(&'a [Array<u8, N>]),
+}
+
+/// Independent single-block hashes under one address with a per-hash adjustment, as many at a
+/// time as the backend supports.
+struct Many<'a, N: ArraySize, A, S> {
+    pk_seed: &'a [u8],
+    adrs: &'a A,
+    at: S,
+    input: Input<'a, N>,
+    out: &'a mut [Array<u8, N>],
+}
+
+impl<N: ArraySize, A: Address + Clone, S: Fn(&mut A, usize)> BackendClosure for Many<'_, N, A, S> {
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn call_once<B: Backend>(self) {
+        let par_f1600 = B::get_par_f1600();
+        let mut states = ParState1600::<B>::default();
+        let mut adrs = self.adrs.clone();
+        let mut first = 0;
+
+        for group in self.out.chunks_mut(B::ParSize1600::USIZE) {
+            for (i, (state, out)) in states.iter_mut().zip(group.iter()).enumerate() {
+                let i = first + i;
+                (self.at)(&mut adrs, i);
+                *state = match self.input {
+                    Input::InPlace => absorb(self.pk_seed, adrs.as_ref(), out, &[]),
+                    Input::Fixed(m) => absorb(self.pk_seed, adrs.as_ref(), m, &[]),
+                    Input::Pairs(pairs) => absorb(
+                        self.pk_seed,
+                        adrs.as_ref(),
+                        &pairs[2 * i],
+                        &pairs[2 * i + 1],
+                    ),
+                };
+            }
+            par_f1600(&mut states);
+            for (state, out) in states.iter().zip(group.iter_mut()) {
+                squeeze(state, out);
+            }
+            first += group.len();
         }
     }
 }
@@ -130,7 +184,12 @@ impl<N: ArraySize> BackendClosure for Chains<'_, N> {
                 }
                 if let Some(lane) = lane {
                     lane.adrs.hash_adrs.set(lane.hash);
-                    *state = absorb(self.pk_seed, lane.adrs.as_ref(), &self.vals[lane.chain]);
+                    *state = absorb(
+                        self.pk_seed,
+                        lane.adrs.as_ref(),
+                        &self.vals[lane.chain],
+                        &[],
+                    );
                     busy = true;
                 }
             }
@@ -274,6 +333,53 @@ where
         let mut output = Array::<u8, Self::N>::default();
         hasher.finalize_xof_into(&mut output);
         output
+    }
+
+    fn prf_sk_many<A: Address + Clone>(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        self.keccak.with_backend(Many {
+            pk_seed: &self.pk_seed[..N::USIZE],
+            adrs,
+            at,
+            input: Input::Fixed(sk_seed.as_ref()),
+            out,
+        });
+    }
+
+    fn f_many<A: Address + Clone>(
+        &self,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        vals: &mut [Array<u8, Self::N>],
+    ) {
+        self.keccak.with_backend(Many {
+            pk_seed: &self.pk_seed[..N::USIZE],
+            adrs,
+            at,
+            input: Input::InPlace,
+            out: vals,
+        });
+    }
+
+    fn h_many<A: Address + Clone>(
+        &self,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        pairs: &[Array<u8, Self::N>],
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        self.keccak.with_backend(Many {
+            pk_seed: &self.pk_seed[..N::USIZE],
+            adrs,
+            at,
+            input: Input::Pairs(pairs),
+            out,
+        });
     }
 
     fn prf_sk_chains(

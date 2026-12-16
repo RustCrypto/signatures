@@ -123,10 +123,67 @@ impl<P: ForsParams> ForsSignature<P> {
     }
 }
 
+/// Height of the FORS subtrees whose leaves and levels are each hashed as one batch.
+const BATCH_HEIGHT: u32 = 7;
+
+/// Number of leaves in a subtree of height [`BATCH_HEIGHT`].
+const BATCH: usize = 1 << BATCH_HEIGHT;
+
+/// Largest `K` of any parameter set, i.e. the most trees climbed at once in `fors_pk_from_sig`.
+const MAX_K: usize = 35;
+
+fn index(i: usize) -> u32 {
+    i.try_into().expect("FORS index is less than 2^32")
+}
+
 pub(crate) trait ForsParams: HypertreeParams {
     type K: ArraySize + Eq + Debug;
     type A: ArraySize + Eq + Debug;
     type MD: ArraySize; // ceil(K*A/8)
+
+    /// `fors_node` for `z <= BATCH_HEIGHT`: the secret values, the leaves and then each level
+    /// of the subtree are hashed as one batch of independent calls.
+    fn fors_subtree(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        i: u32,
+        z: u32,
+        adrs: &address::ForsTree,
+    ) -> Array<u8, Self::N> {
+        debug_assert!(z <= BATCH_HEIGHT);
+        let leaves = 1usize << z;
+        let mut nodes: [Array<u8, Self::N>; BATCH] = core::array::from_fn(|_| Array::default());
+        let mut next: [Array<u8, Self::N>; BATCH / 2] = core::array::from_fn(|_| Array::default());
+
+        let first = i << z;
+        self.prf_sk_many(
+            sk_seed,
+            &adrs.prf_adrs(),
+            |adrs, leaf| adrs.tree_index.set(first + index(leaf)),
+            &mut nodes[..leaves],
+        );
+        let mut adrs = adrs.clone();
+        adrs.tree_height.set(0);
+        self.f_many(
+            &adrs,
+            |adrs, leaf| adrs.tree_index.set(first + index(leaf)),
+            &mut nodes[..leaves],
+        );
+
+        for level in 1..=z {
+            let count = leaves >> level;
+            let first = i << (z - level);
+            adrs.tree_height.set(level);
+            self.h_many(
+                &adrs,
+                |adrs, node| adrs.tree_index.set(first + index(node)),
+                &nodes[..2 * count],
+                &mut next[..count],
+            );
+            nodes[..count].clone_from_slice(&next[..count]);
+        }
+        nodes[0].clone()
+    }
 
     fn fors_sk_gen(
         &self,
@@ -149,11 +206,8 @@ pub(crate) trait ForsParams: HypertreeParams {
         debug_assert!(z <= Self::A::U32);
         debug_assert!(i < (Self::K::U32 << (Self::A::U32 - z)));
         let mut adrs = adrs.clone(); // TODO: do we really need clone or should we take mut ref?
-        if z == 0 {
-            let sk = self.fors_sk_gen(sk_seed, &adrs, i);
-            adrs.tree_height.set(0);
-            adrs.tree_index.set(i);
-            self.f(&adrs, &sk)
+        if z <= BATCH_HEIGHT {
+            self.fors_subtree(sk_seed, i, z, &adrs)
         } else {
             let lnode = self.fors_node(sk_seed, 2 * i, z - 1, &adrs);
             let rnode = self.fors_node(sk_seed, 2 * i + 1, z - 1, &adrs);
@@ -194,23 +248,43 @@ pub(crate) trait ForsParams: HypertreeParams {
     ) -> Array<u8, Self::N> {
         let mut adrs = adrs.clone();
         let indices = base_2b::<Self::K, Self::A>(md);
-        let mut roots = Array::<Array<u8, Self::N>, Self::K>::default();
-        for i in 0..Self::K::U32 {
-            let sk = &sig.0[i as usize].sk;
-            adrs.tree_height.set(0);
-            adrs.tree_index
-                .set((i << Self::A::U32) + u32::from(indices[i as usize]));
-            let mut node = self.f(&adrs, sk);
-            for j in 0..Self::A::U32 {
-                adrs.tree_height.set(j + 1);
-                adrs.tree_index.set(adrs.tree_index.get() >> 1);
-                if (indices[i as usize] >> j) & 1 == 0 {
-                    node = self.h(&adrs, &node, &sig.0[i as usize].auth[j as usize]);
+        let leaf = |tree: usize| (index(tree) << Self::A::U32) + u32::from(indices[tree]);
+
+        // The trees are independent, so they are climbed together, one level per batch.
+        let mut roots = Array::<Array<u8, Self::N>, Self::K>::from_fn(|i| sig.0[i].sk.clone());
+        adrs.tree_height.set(0);
+        self.f_many(
+            &adrs,
+            |adrs, tree| adrs.tree_index.set(leaf(tree)),
+            &mut roots,
+        );
+
+        debug_assert!(Self::K::USIZE <= MAX_K);
+        let mut pairs: [Array<u8, Self::N>; 2 * MAX_K] = core::array::from_fn(|_| Array::default());
+        for j in 0..Self::A::U32 {
+            for (tree, pair) in pairs
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(Self::K::USIZE)
+                .enumerate()
+            {
+                let auth = &sig.0[tree].auth[j as usize];
+                if (indices[tree] >> j) & 1 == 0 {
+                    pair[0].clone_from(&roots[tree]);
+                    pair[1].clone_from(auth);
                 } else {
-                    node = self.h(&adrs, &sig.0[i as usize].auth[j as usize], &node);
+                    pair[0].clone_from(auth);
+                    pair[1].clone_from(&roots[tree]);
                 }
             }
-            roots[i as usize] = node;
+            adrs.tree_height.set(j + 1);
+            self.h_many(
+                &adrs,
+                |adrs, tree| adrs.tree_index.set(leaf(tree) >> (j + 1)),
+                &pairs[..2 * Self::K::USIZE],
+                &mut roots,
+            );
         }
         self.t(&adrs.fors_roots(), &roots)
     }
