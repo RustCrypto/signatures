@@ -9,17 +9,18 @@ use crate::{
     xmss::XmssParams,
 };
 use crate::{PkSeed, SkPrf, SkSeed};
-use digest::{Digest, KeyInit, Mac};
+use digest::block_api::{Block, Buffer, EagerHash, FixedOutputCore, UpdateCore};
+use digest::{Digest, KeyInit, Mac, Output};
 use hmac::Hmac;
 use hybrid_array::{Array, ArraySize};
 use sha2::{Sha256, Sha512};
-use typenum::{Diff, Sum, U, U16, U24, U30, U32, U34, U39, U42, U47, U49, U64, U128};
+use typenum::{U, U16, U24, U30, U32, U34, U39, U42, U47, U49};
 
 #[cfg(feature = "pkcs8")]
 use const_oid::db::fips205;
 
-/// Implementation of the MGF1 XOF
-fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
+/// Implementation of the MGF1 XOF over the concatenation of `seed`
+fn mgf1<H: Digest, L: ArraySize>(seed: &[&[u8]]) -> Array<u8, L> {
     let mut result = Array::<u8, L>::default();
     result
         .chunks_mut(<H as Digest>::output_size())
@@ -29,7 +30,9 @@ fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
                 .try_into()
                 .expect("L should be less than (2^32 * Digest::output_size) bytes");
             let mut hasher = H::new();
-            hasher.update(seed);
+            for part in seed {
+                hasher.update(part);
+            }
             hasher.update(counter.to_be_bytes());
             let result = hasher.finalize();
             chunk.copy_from_slice(&result[..chunk.len()]);
@@ -37,81 +40,64 @@ fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
     result
 }
 
-/// SHA-256 initial hash value (FIPS 180-4, section 5.3.3).
-const SHA256_IV: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
+/// Returns the block-level state of `D` after compressing `PK.seed || toByte(0, b - n)`,
+/// where `b` is the block size of `D` (FIPS-205 section 11.2).
+fn pk_seed_state<D: EagerHash, N: ArraySize>(pk_seed: &PkSeed<N>) -> D::Core {
+    let mut block = Block::<D::Core>::default();
+    block[..N::USIZE].copy_from_slice(pk_seed.as_ref());
+    let mut core = D::Core::default();
+    core.update_blocks(&[block]);
+    core
+}
 
-/// Size of the compressed address `ADRSc`.
-const ADRSC_LEN: usize = 22;
-
-/// Computes `Trunc_n(SHA-256(PK.seed || toByte(0, 64 - n) || ADRSc || parts...))` given
-/// `midstate`, the SHA-256 chaining value after compressing the first 64-byte block
-/// `PK.seed || toByte(0, 64 - n)`.
+/// Computes `Trunc_n(D(PK.seed || toByte(0, b - n) || ADRSc || parts...))` given `state`,
+/// the output of [`pk_seed_state`].
 ///
-/// `ADRSc || parts...` must fit in the second block together with the SHA-256 padding,
-/// i.e. be at most 55 bytes. This holds for `F`, `H` and `PRF` at security category 1
-/// (22 + 2 * 16 = 54 bytes). The second block is padded by hand and compressed directly,
-/// avoiding the overhead of cloning and finalizing a buffered `Sha256` per call.
+/// Works on the block-level core so each call only clones the chaining value and
+/// compresses the remaining blocks, without a buffered hasher.
 #[inline(always)]
 #[allow(clippy::inline_always)]
-fn sha256_second_block<N: ArraySize>(
-    midstate: &[u32; 8],
+fn hash_from_state<'a, D: EagerHash, N: ArraySize>(
+    state: &D::Core,
     adrs: &impl Address,
-    parts: &[&[u8]],
+    parts: impl IntoIterator<Item = &'a [u8]>,
 ) -> Array<u8, N> {
-    let mut block = [0u8; 64];
-    block[..ADRSC_LEN].copy_from_slice(&adrs.compressed());
-    let mut len = ADRSC_LEN;
+    let mut core = state.clone();
+    let mut buffer = Buffer::<D::Core>::default();
+    buffer.digest_blocks(&adrs.compressed(), |blocks| core.update_blocks(blocks));
     for part in parts {
-        block[len..len + part.len()].copy_from_slice(part);
-        len += part.len();
+        buffer.digest_blocks(part, |blocks| core.update_blocks(blocks));
     }
-    assert!(len <= 55, "input does not fit in a single SHA-256 block");
-    block[len] = 0x80;
-    // Total message length in bits: the 64-byte cached block plus this block's data.
-    let bit_len = u64::try_from((64 + len) * 8).expect("length fits in u64");
-    block[56..].copy_from_slice(&bit_len.to_be_bytes());
-
-    let mut state = *midstate;
-    sha2::block_api::compress256(&mut state, &[block]);
-
-    let mut out = Array::<u8, N>::default();
-    for (chunk, word) in out.chunks_mut(4).zip(state.iter()) {
-        chunk.copy_from_slice(&word.to_be_bytes()[..chunk.len()]);
-    }
-    out
+    let mut out = Output::<D::Core>::default();
+    core.finalize_fixed_core(&mut buffer, &mut out);
+    Array::clone_from_slice(&out[..N::USIZE])
 }
 
-/// Implementation of the component hash functions using SHA2 at Security Category 1
+/// Implementation of the component hash functions using SHA2, generic over the hash
+/// implementation
 ///
-/// Follows section 11.2 of FIPS-205
-#[derive(Debug, Clone)]
-pub struct Sha2L1<N, M> {
+/// `F` computes `F` and `PRF`; `H` computes `H`, `T_l`, `H_msg` and `PRF_msg` (through
+/// HMAC and MGF1). Follows section 11.2 of FIPS-205, where category 1 uses SHA-256 for
+/// both and categories 3 and 5 use SHA-256 and SHA-512 respectively. Any other
+/// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware.
+#[derive(Clone)]
+pub struct Sphincs<N, M, F: EagerHash, H: EagerHash> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
-    /// Buffered hasher over `PK.seed || toByte(0, 64 - n)`, used for the multi-block `T_l`.
-    cached_hasher: Sha256,
-    /// SHA-256 chaining value after compressing `PK.seed || toByte(0, 64 - n)`, used for
-    /// the single-block `F`, `H` and `PRF`.
-    midstate: [u32; 8],
+    /// State of `F` after `PK.seed` padded to one block.
+    f_state: F::Core,
+    /// State of `H` after `PK.seed` padded to one block.
+    h_state: H::Core,
 }
 
-impl<N: ArraySize, M: ArraySize> HashSuite for Sha2L1<N, M>
+impl<N, M, F: EagerHash, H: EagerHash> Debug for Sphincs<N, M, F, H> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sphincs").finish_non_exhaustive()
+    }
+}
+
+impl<N: ArraySize, M: ArraySize, F: EagerHash, H: EagerHash> HashSuite for Sphincs<N, M, F, H>
 where
-    N: core::ops::Add<N>,
-    Sum<N, N>: ArraySize,
-    Sum<N, N>: core::ops::Add<U32>,
-    Sum<Sum<N, N>, U32>: ArraySize,
-    U64: core::ops::Sub<N>,
-    Diff<U64, N>: ArraySize,
     N: Debug + PartialEq + Eq,
     M: Debug + PartialEq + Eq,
 {
@@ -119,21 +105,11 @@ where
     type M = M;
 
     fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
-        // Pad with zeroes, according to section 11.2.1 of FIPS-205.
-        let mut first_block = [0u8; 64];
-        first_block[..N::USIZE].copy_from_slice(pk_seed.as_ref());
-        let mut midstate = SHA256_IV;
-        sha2::block_api::compress256(&mut midstate, &[first_block]);
-
         Self {
             _n: core::marker::PhantomData,
             _m: core::marker::PhantomData,
-            cached_hasher: Sha256::new_with_prefix(pk_seed.as_ref()).chain_update(Array::<
-                u8,
-                Diff<U64, N>,
-            >::default(
-            )),
-            midstate,
+            f_state: pk_seed_state::<F, N>(pk_seed),
+            h_state: pk_seed_state::<H, N>(pk_seed),
         }
     }
 
@@ -142,7 +118,7 @@ where
         opt_rand: &Array<u8, Self::N>,
         msg: &[&[impl AsRef<[u8]>]],
     ) -> Array<u8, Self::N> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(sk_prf.as_ref()).unwrap();
+        let mut mac = Hmac::<H>::new_from_slice(sk_prf.as_ref()).unwrap();
         mac.update(opt_rand.as_slice());
         msg.iter()
             .copied()
@@ -158,7 +134,7 @@ where
         pk_root: &Array<u8, Self::N>,
         msg: &[&[impl AsRef<[u8]>]],
     ) -> Array<u8, Self::M> {
-        let mut h = Sha256::new();
+        let mut h = H::new();
         h.update(rand);
         h.update(pk_seed);
         h.update(pk_root);
@@ -166,13 +142,12 @@ where
             .copied()
             .flatten()
             .for_each(|msg_part| h.update(msg_part.as_ref()));
-        let result = Array(h.finalize().into());
-        let seed = rand.clone().concat(pk_seed.0.clone()).concat(result);
-        mgf1::<Sha256, Self::M>(&seed)
+        let result = h.finalize();
+        mgf1::<H, Self::M>(&[rand, pk_seed.as_ref(), &result])
     }
 
     fn prf_sk(&self, sk_seed: &SkSeed<Self::N>, adrs: &impl Address) -> Array<u8, Self::N> {
-        sha256_second_block(&self.midstate, adrs, &[sk_seed.as_ref()])
+        hash_from_state::<F, N>(&self.f_state, adrs, [sk_seed.as_ref()])
     }
 
     fn t<L: ArraySize>(
@@ -180,10 +155,7 @@ where
         adrs: &impl Address,
         m: &Array<Array<u8, Self::N>, L>,
     ) -> Array<u8, Self::N> {
-        let mut hasher = self.cached_hasher.clone().chain_update(adrs.compressed());
-        m.iter().for_each(|x| hasher.update(x.as_slice()));
-        let hash = hasher.finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
+        hash_from_state::<H, N>(&self.h_state, adrs, m.iter().map(Array::as_slice))
     }
 
     fn h(
@@ -192,13 +164,19 @@ where
         m1: &Array<u8, Self::N>,
         m2: &Array<u8, Self::N>,
     ) -> Array<u8, Self::N> {
-        sha256_second_block(&self.midstate, adrs, &[m1.as_slice(), m2.as_slice()])
+        hash_from_state::<H, N>(&self.h_state, adrs, [m1.as_slice(), m2.as_slice()])
     }
 
     fn f(&self, adrs: &impl Address, m: &Array<u8, Self::N>) -> Array<u8, Self::N> {
-        sha256_second_block(&self.midstate, adrs, &[m.as_slice()])
+        hash_from_state::<F, N>(&self.f_state, adrs, [m.as_slice()])
     }
 }
+
+/// Component hash functions using SHA2 at Security Category 1
+pub type Sha2L1<N, M> = Sphincs<N, M, Sha256, Sha256>;
+
+/// Component hash functions using SHA2 at Security Category 3 and 5
+pub type Sha2L35<N, M> = Sphincs<N, M, Sha256, Sha512>;
 
 /// SHA2 at L1 security with small signatures
 pub type Sha2_128s = Sha2L1<U16, U30>;
@@ -248,131 +226,6 @@ impl ParameterSet for Sha2_128f {
 
     #[cfg(feature = "pkcs8")]
     const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_128_F;
-}
-
-/// Implementation of the component hash functions using SHA2 at Security Category 3 and 5
-///
-/// Follows section 10.2 of FIPS-205
-#[derive(Debug, Clone)]
-pub struct Sha2L35<N, M> {
-    _n: core::marker::PhantomData<N>,
-    _m: core::marker::PhantomData<M>,
-    cached_hasher_256: Sha256,
-    cached_hasher_512: Sha512,
-}
-
-impl<N: ArraySize, M: ArraySize> HashSuite for Sha2L35<N, M>
-where
-    N: core::ops::Add<N>,
-    Sum<N, N>: ArraySize,
-    Sum<N, N>: core::ops::Add<U64>,
-    Sum<Sum<N, N>, U64>: ArraySize,
-    U64: core::ops::Sub<N>,
-    Diff<U64, N>: ArraySize,
-    U128: core::ops::Sub<N>,
-    Diff<U128, N>: ArraySize,
-    N: core::fmt::Debug + PartialEq + Eq,
-    M: core::fmt::Debug + PartialEq + Eq,
-{
-    type N = N;
-    type M = M;
-
-    fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
-        Self {
-            _n: core::marker::PhantomData,
-            _m: core::marker::PhantomData,
-            cached_hasher_256: Sha256::new_with_prefix(pk_seed.as_ref())
-                // Pad with zeroes, according to section 11.2.1 of FIPS-205.
-                .chain_update(Array::<u8, Diff<U64, N>>::default()),
-            cached_hasher_512: Sha512::new_with_prefix(pk_seed.as_ref())
-                // Pad with zeroes, according to section 11.2.1 of FIPS-205.
-                .chain_update(Array::<u8, Diff<U128, N>>::default()),
-        }
-    }
-
-    fn prf_msg(
-        sk_prf: &SkPrf<Self::N>,
-        opt_rand: &Array<u8, Self::N>,
-        msg: &[&[impl AsRef<[u8]>]],
-    ) -> Array<u8, Self::N> {
-        let mut mac = Hmac::<Sha512>::new_from_slice(sk_prf.as_ref()).unwrap();
-        mac.update(opt_rand.as_slice());
-        msg.iter()
-            .copied()
-            .flatten()
-            .for_each(|msg_part| mac.update(msg_part.as_ref()));
-        let result = mac.finalize().into_bytes();
-        Array::clone_from_slice(&result[..Self::N::USIZE])
-    }
-
-    fn h_msg(
-        rand: &Array<u8, Self::N>,
-        pk_seed: &PkSeed<Self::N>,
-        pk_root: &Array<u8, Self::N>,
-        msg: &[&[impl AsRef<[u8]>]],
-    ) -> Array<u8, Self::M> {
-        let mut h = Sha512::new();
-        h.update(rand);
-        h.update(pk_seed);
-        h.update(pk_root);
-        msg.iter()
-            .copied()
-            .flatten()
-            .for_each(|msg_part| h.update(msg_part.as_ref()));
-        let result = Array(h.finalize().into());
-        let seed = rand.clone().concat(pk_seed.0.clone()).concat(result);
-        mgf1::<Sha512, Self::M>(&seed)
-    }
-
-    fn prf_sk(&self, sk_seed: &SkSeed<Self::N>, adrs: &impl Address) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher_256
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(sk_seed)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
-    }
-
-    fn t<L: ArraySize>(
-        &self,
-        adrs: &impl Address,
-        m: &Array<Array<u8, Self::N>, L>,
-    ) -> Array<u8, Self::N> {
-        let mut hasher = self
-            .cached_hasher_512
-            .clone()
-            .chain_update(adrs.compressed());
-        m.iter().for_each(|x| hasher.update(x.as_slice()));
-        let hash = hasher.finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
-    }
-
-    fn h(
-        &self,
-        adrs: &impl Address,
-        m1: &Array<u8, Self::N>,
-        m2: &Array<u8, Self::N>,
-    ) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher_512
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(m1)
-            .chain_update(m2)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
-    }
-
-    fn f(&self, adrs: &impl Address, m: &Array<u8, Self::N>) -> Array<u8, Self::N> {
-        let hash = self
-            .cached_hasher_256
-            .clone()
-            .chain_update(adrs.compressed())
-            .chain_update(m)
-            .finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
-    }
 }
 
 /// SHA2 at L3 security with small signatures
@@ -474,3 +327,4 @@ impl ParameterSet for Sha2_256f {
     #[cfg(feature = "pkcs8")]
     const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_256_F;
 }
+
