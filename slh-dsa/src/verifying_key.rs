@@ -1,11 +1,11 @@
 use crate::ParameterSet;
-use crate::Sha2L1;
-use crate::Sha2L35;
 use crate::Shake;
+use crate::Sphincs;
 use crate::address::ForsTree;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use ::signature::{Error, MultipartVerifier, Verifier};
+use digest::block_api::EagerHash;
 use hybrid_array::{Array, ArraySize};
 use rand_core::CryptoRng;
 use typenum::{U, U16, U24, U32, Unsigned};
@@ -234,14 +234,14 @@ impl<P: ParameterSet> TryFrom<pkcs8::SubjectPublicKeyInfoRef<'_>> for VerifyingK
     }
 }
 
-impl<M> VerifyingKeyLen for Sha2L1<U16, M> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U16, M, F, H> {
     type VkLen = U<32>;
 }
 
-impl<M> VerifyingKeyLen for Sha2L35<U24, M> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U24, M, F, H> {
     type VkLen = U<48>;
 }
-impl<M> VerifyingKeyLen for Sha2L35<U32, M> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U32, M, F, H> {
     type VkLen = U<64>;
 }
 
