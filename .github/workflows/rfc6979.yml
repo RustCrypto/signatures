@@ -44,7 +44,7 @@ jobs:
     strategy:
       matrix:
         rust:
-          - 1.87.0 # MSRV
+          - 1.89.0 # `keccak`, a dependency of the tests, needs 1.89
           - stable
     steps:
       - uses: actions/checkout@v7
