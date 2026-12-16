@@ -3,11 +3,13 @@ use crate::{
     crypto::{G, H},
     param::{Eta, MaskSamplingSize},
 };
-use ctutils::{CtLt, CtSelect};
 use hybrid_array::Array;
 use module_lattice::{ArraySize, Field, Truncate};
 #[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
+
+#[path = "sampling/parallel.rs"]
+mod parallel;
 
 // Algorithm 13 BytesToBits
 fn bit_set(z: &[u8], i: usize) -> bool {
@@ -28,24 +30,19 @@ fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
     (z < BaseField::Q).then_some(Elem::new(z))
 }
 
-// Algorithm 15 CoeffFromHalfByte
-fn coeff_from_half_byte(b: u8, eta: Eta) -> Option<Elem> {
+// Algorithm 15 CoeffFromHalfByte, as the coefficient and whether `b` is accepted.
+//
+// The coefficient of a rejected half byte is unspecified.
+fn coeff_from_half_byte(b: u8, eta: Eta) -> (Elem, bool) {
+    let b = Int::from(b);
     match eta {
-        Eta::Two if b < 15 => {
-            let b = Int::from(b);
-            let sub = Int::ct_select(&10, &Int::ct_select(&5, &0, b.ct_lt(&5)), b.ct_lt(&10));
-            Some(Elem::new(2) - Elem::new(b - sub))
+        Eta::Two => {
+            // 205 / 2^10 rounds to b / 5 for b < 16.
+            let b_mod_5 = b - ((205 * b) >> 10) * 5;
+            (Elem::new(2) - Elem::new(b_mod_5), b < 15)
         }
-        Eta::Four if b < 9 => Some(Elem::new(4) - Elem::new(b.into())),
-        _ => None,
+        Eta::Four => (Elem::new(4) - Elem::new(b), b < 9),
     }
-}
-
-fn coeffs_from_byte(z: u8, eta: Eta) -> (Option<Elem>, Option<Elem>) {
-    (
-        coeff_from_half_byte(z & 0x0F, eta),
-        coeff_from_half_byte(z >> 4, eta),
-    )
 }
 
 // Algorithm 29 SampleInBall
@@ -79,9 +76,23 @@ pub(crate) fn sample_in_ball(rho: &[u8], tau: usize) -> Polynomial {
     c
 }
 
+/// Appends the coefficients `bytes` encode to `coeffs[n..]`, and returns the new count
+/// (Algorithm 30, steps 5 to 11).
+fn rej_ntt_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
+    for chunk in bytes.as_chunks::<3>().0 {
+        if n == coeffs.len() {
+            break;
+        }
+        if let Some(x) = coeff_from_three_bytes(*chunk) {
+            coeffs[n] = x;
+            n += 1;
+        }
+    }
+    n
+}
+
 // Algorithm 30 RejNTTPoly
 fn rej_ntt_poly(rho: &[u8], r: u8, s: u8) -> NttPolynomial {
-    let mut j = 0;
     let mut ctx = G::default().absorb(rho).absorb(&[s]).absorb(&[r]);
     let mut a = NttPolynomial::default();
 
@@ -90,25 +101,13 @@ fn rej_ntt_poly(rho: &[u8], r: u8, s: u8) -> NttPolynomial {
     // almost always sufficient while requiring the same 5 Keccak-f permutations.
     let mut buf = [0u8; 840];
     ctx.squeeze(&mut buf);
-
-    for chunk in buf.chunks_exact(3) {
-        if let Some(x) = coeff_from_three_bytes([chunk[0], chunk[1], chunk[2]]) {
-            a.0[j] = x;
-            j += 1;
-            if j == 256 {
-                break;
-            }
-        }
-    }
+    let mut j = rej_ntt_coeffs(a.0.as_mut(), 0, &buf);
 
     // Fallback: astronomically unlikely (~10^-44), but required for correctness.
     let mut tmp = [0u8; 3];
     while j < 256 {
         ctx.squeeze(&mut tmp);
-        if let Some(x) = coeff_from_three_bytes(tmp) {
-            a.0[j] = x;
-            j += 1;
-        }
+        j = rej_ntt_coeffs(a.0.as_mut(), j, &tmp);
     }
     #[cfg(feature = "zeroize")]
     {
@@ -118,49 +117,62 @@ fn rej_ntt_poly(rho: &[u8], r: u8, s: u8) -> NttPolynomial {
     a
 }
 
+/// Appends the coefficients `bytes` encode to `coeffs[n..]`, and returns the new count
+/// (Algorithm 31, steps 4 to 16).
+///
+/// May write a rejected candidate to the slot at the returned count.
+fn rej_bounded_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8], eta: Eta) -> usize {
+    let mut bytes = bytes.iter();
+
+    // While two slots are free, each candidate is stored and the count advances only if it is
+    // accepted, so the loop has no branch on a candidate.
+    while n + 1 < coeffs.len() {
+        let Some(&byte) = bytes.next() else {
+            return n;
+        };
+        let (z0, is_z0_accepted) = coeff_from_half_byte(byte & 0x0F, eta);
+        let (z1, is_z1_accepted) = coeff_from_half_byte(byte >> 4, eta);
+
+        coeffs[n] = z0;
+        n += usize::from(is_z0_accepted);
+        coeffs[n] = z1;
+        n += usize::from(is_z1_accepted);
+    }
+
+    for &byte in bytes {
+        if n == coeffs.len() {
+            break;
+        }
+        let (z0, is_z0_accepted) = coeff_from_half_byte(byte & 0x0F, eta);
+        let (z1, is_z1_accepted) = coeff_from_half_byte(byte >> 4, eta);
+
+        if is_z0_accepted {
+            coeffs[n] = z0;
+            n += 1;
+        } else if is_z1_accepted {
+            coeffs[n] = z1;
+            n += 1;
+        }
+    }
+
+    n
+}
+
 // Algorithm 31 RejBoundedPoly
 fn rej_bounded_poly(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
-    let mut j = 0;
     let mut ctx = H::default().absorb(rho).absorb(&r.to_le_bytes());
     let mut a = Polynomial::default();
 
     // The reference implementation uses 136 bytes (1 SHAKE256 block) for eta=2 and 272 bytes (2 blocks) for eta=4.
     let mut buf = [0u8; 272];
     ctx.squeeze(&mut buf);
-
-    for &byte in &buf {
-        let (z0, z1) = coeffs_from_byte(byte, eta);
-        if let Some(x) = z0 {
-            a.0[j] = x;
-            j += 1;
-            if j == 256 {
-                break;
-            }
-        }
-        if let Some(x) = z1 {
-            a.0[j] = x;
-            j += 1;
-            if j == 256 {
-                break;
-            }
-        }
-    }
+    let mut j = rej_bounded_coeffs(a.0.as_mut(), 0, &buf, eta);
 
     // Fallback: astronomically unlikely, but required for correctness.
     let mut tmp = [0u8; 1];
     while j < 256 {
         ctx.squeeze(&mut tmp);
-        let (z0, z1) = coeffs_from_byte(tmp[0], eta);
-        if let Some(x) = z0 {
-            a.0[j] = x;
-            j += 1;
-        }
-        if j < 256
-            && let Some(x) = z1
-        {
-            a.0[j] = x;
-            j += 1;
-        }
+        j = rej_bounded_coeffs(a.0.as_mut(), j, &tmp, eta);
     }
     #[cfg(feature = "zeroize")]
     {
@@ -172,11 +184,13 @@ fn rej_bounded_poly(rho: &[u8], eta: Eta, r: u16) -> Polynomial {
 
 // Algorithm 32 ExpandA
 pub(crate) fn expand_a<K: ArraySize, L: ArraySize>(rho: &[u8]) -> NttMatrix<K, L> {
-    NttMatrix::from_fn(|r| {
-        NttVector::new(Array::from_fn(|s| {
-            rej_ntt_poly(rho, Truncate::truncate(r), Truncate::truncate(s))
-        }))
-    })
+    let mut matrix = NttMatrix::<K, L>::from_fn(|_| NttVector::default());
+    let entries = matrix.0.iter_mut().zip(0u8..).flat_map(|(row, r)| {
+        let indexed = row.0.iter_mut().zip(0u8..);
+        indexed.map(move |(entry, s)| (entry.0.as_mut(), [s, r]))
+    });
+    parallel::sample::<parallel::RejNtt>(rho, entries);
+    matrix
 }
 
 // Algorithm 33 ExpandS
@@ -187,10 +201,15 @@ pub(crate) fn expand_a<K: ArraySize, L: ArraySize>(rho: &[u8]) -> NttMatrix<K, L
 //    let s1 = Vector::<K>::expand_s(rho, 0);
 //    let s2 = Vector::<L>::expand_s(rho, L::USIZE);
 pub(crate) fn expand_s<K: ArraySize>(rho: &[u8], eta: Eta, base: usize) -> Vector<K> {
-    Vector::new(Array::from_fn(|r| {
-        let r = Truncate::truncate(r + base);
-        rej_bounded_poly(rho, eta, r)
-    }))
+    let mut vector = Vector::<K>::default();
+    let base: u16 = Truncate::truncate(base);
+    let entries = vector.0.iter_mut().zip(base..);
+    let entries = entries.map(|(entry, r)| (entry.0.as_mut(), r.to_le_bytes()));
+    match eta {
+        Eta::Two => parallel::sample::<parallel::RejBoundedTwo>(rho, entries),
+        Eta::Four => parallel::sample::<parallel::RejBoundedFour>(rho, entries),
+    }
+    vector
 }
 
 // Algorithm 34 ExpandMask
@@ -199,12 +218,11 @@ where
     K: ArraySize,
     Gamma1: MaskSamplingSize,
 {
-    Vector::new(Array::from_fn(|r| {
-        let r: u16 = Truncate::truncate(r);
-        let v = expand_mask_xof::<Gamma1>(rho, mu + r);
-
-        Gamma1::unpack(&v)
-    }))
+    let mut vector = Vector::<K>::default();
+    let entries = vector.0.iter_mut().zip(0u16..);
+    let entries = entries.map(|(entry, r)| (entry.0.as_mut(), (mu + r).to_le_bytes()));
+    parallel::sample::<parallel::Mask<Gamma1>>(rho, entries);
+    vector
 }
 
 /// Expand one mask polynomial's seed before decoding it into coefficients.
@@ -285,5 +303,113 @@ mod test {
         let all_in_range = sample.iter().map(|x| *x + Elem::new(4)).all(|x| x.0 < 9);
         assert!(all_in_range);
         // TODO measure uniformity
+    }
+
+    #[allow(clippy::integer_division_remainder_used, reason = "test oracle")]
+    fn coeff_from_half_byte_reference(b: u8, eta: Eta) -> Option<Elem> {
+        match eta {
+            Eta::Two if b < 15 => Some(Elem::new(2) - Elem::new(u32::from(b % 5))),
+            Eta::Four if b < 9 => Some(Elem::new(4) - Elem::new(u32::from(b))),
+            _ => None,
+        }
+    }
+
+    fn rej_bounded_coeffs_reference(
+        coeffs: &mut [Elem; 256],
+        mut n: usize,
+        bytes: &[u8],
+        eta: Eta,
+    ) -> usize {
+        for byte in bytes {
+            for half in [byte & 0x0F, byte >> 4] {
+                if let Some(z) = coeff_from_half_byte_reference(half, eta)
+                    && n < 256
+                {
+                    coeffs[n] = z;
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn coeff_from_half_byte_matches_fips_204() {
+        for eta in [Eta::Two, Eta::Four] {
+            for b in 0..16 {
+                let (z, is_accepted) = coeff_from_half_byte(b, eta);
+                let expected = coeff_from_half_byte_reference(b, eta);
+                assert_eq!(is_accepted.then_some(z), expected, "b = {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn rej_bounded_coeffs_from_every_count() {
+        let mut random = [0u8; 136];
+        H::default().absorb(&[1]).squeeze(&mut random);
+        let mut rejected_first = random;
+        rejected_first[..30].fill(0xff);
+        let mut accepted_first = random;
+        accepted_first[..30].fill(0);
+        let mut alternating = random;
+        alternating[..30].fill(0xf0);
+
+        for eta in [Eta::Two, Eta::Four] {
+            for bytes in [
+                random,
+                rejected_first,
+                accepted_first,
+                alternating,
+                [0x0f; 136],
+                [0xff; 136],
+                [0; 136],
+            ] {
+                for start in 0..=256 {
+                    let mut expected = [Elem::new(0); 256];
+                    let expected_n =
+                        rej_bounded_coeffs_reference(&mut expected, start, &bytes, eta);
+
+                    let mut coeffs = [Elem::new(0); 256];
+                    let n = rej_bounded_coeffs(&mut coeffs, start, &bytes, eta);
+
+                    assert_eq!(n, expected_n, "start = {start}");
+                    assert_eq!(coeffs[start..n], expected[start..n], "start = {start}");
+                    assert!(coeffs[..start].iter().all(|x| x.0 == 0), "start = {start}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expansions_match_single_instances() {
+        fn check<K: ArraySize, L: ArraySize, Gamma1: MaskSamplingSize>(eta: Eta) {
+            for n in 0..4u8 {
+                let rho = [n; 32];
+                let a = expand_a::<K, L>(&rho);
+                for (r, row) in a.0.iter().enumerate() {
+                    for (s, entry) in row.0.iter().enumerate() {
+                        assert_eq!(*entry, rej_ntt_poly(&rho, r as u8, s as u8));
+                    }
+                }
+
+                let rhop = [n; 64];
+                let s = expand_s::<K>(&rhop, eta, 300);
+                for (r, entry) in s.0.iter().enumerate() {
+                    assert_eq!(*entry, rej_bounded_poly(&rhop, eta, 300 + r as u16));
+                }
+
+                let y = expand_mask::<L, Gamma1>(&rhop, 65_000);
+                for (r, entry) in y.0.iter().enumerate() {
+                    let v = expand_mask_xof::<Gamma1>(&rhop, 65_000 + r as u16);
+                    assert_eq!(*entry, Gamma1::unpack(&v));
+                }
+            }
+        }
+
+        use crate::{MlDsa44, MlDsa65, MlDsa87, ParameterSet as P};
+        check::<<MlDsa44 as P>::K, <MlDsa44 as P>::L, <MlDsa44 as P>::Gamma1>(Eta::Two);
+        check::<<MlDsa65 as P>::K, <MlDsa65 as P>::L, <MlDsa65 as P>::Gamma1>(Eta::Four);
+        check::<<MlDsa87 as P>::K, <MlDsa87 as P>::L, <MlDsa87 as P>::Gamma1>(Eta::Two);
     }
 }

@@ -37,6 +37,7 @@ zeroize = ["dep:zeroize", "hybrid-array/zeroize", "module-lattice/zeroize", "sha
 common = { package = "crypto-common", version = "0.2", default-features = false }
 ctutils.workspace = true
 hybrid-array.workspace = true
+keccak = { version = "0.2.3", features = ["parallel"] }
 module-lattice.workspace = true
 shake.workspace = true
 signature = { version = "3", default-features = false, features = ["digest"] }
