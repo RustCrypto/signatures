@@ -8,12 +8,13 @@
     reason = "conversions between the signed and unsigned forms"
 )]
 
-use crate::algebra::{BaseField, Elem};
+use crate::algebra::{BaseField, Elem, NttPolynomial};
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_and_si256, _mm256_blend_epi32, _mm256_loadu_si256,
-    _mm256_mul_epi32, _mm256_permute2x128_si256, _mm256_set1_epi32, _mm256_slli_epi32,
-    _mm256_srai_epi32, _mm256_srli_epi64, _mm256_sub_epi32, _mm256_sub_epi64,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    __m256i, _mm256_add_epi32, _mm256_add_epi64, _mm256_and_si256, _mm256_blend_epi32,
+    _mm256_loadu_si256, _mm256_mul_epi32, _mm256_permute2x128_si256, _mm256_set1_epi32,
+    _mm256_setzero_si256, _mm256_slli_epi32, _mm256_srai_epi32, _mm256_srli_epi64,
+    _mm256_sub_epi32, _mm256_sub_epi64, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 use hybrid_array::{Array, typenum::U256};
 use module_lattice::Field;
@@ -411,6 +412,72 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     }
 
     store(v)
+}
+
+/// Coefficients `8 * i` to `8 * i + 7`.
+#[allow(unsafe_code, reason = "loads from a reference")]
+#[allow(clippy::cast_possible_wrap, reason = "the value is below q")]
+#[inline]
+#[target_feature(enable = "avx2")]
+fn coefficients(f: &NttPolynomial, i: usize) -> __m256i {
+    let lanes: [i32; 8] = core::array::from_fn(|j| f.0[8 * i + j].0 as i32);
+    // SAFETY: the reference is valid for eight values.
+    unsafe { _mm256_loadu_si256(lanes.as_ptr().cast()) }
+}
+
+/// The products of the even lanes and of the odd lanes, at 64 bits.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn widening_multiply(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
+    (
+        _mm256_mul_epi32(a, b),
+        _mm256_mul_epi32(_mm256_srli_epi64::<32>(a), _mm256_srli_epi64::<32>(b)),
+    )
+}
+
+/// `a / R mod q` in `(-q, q)` for the even and the odd lanes `a` of eight 64-bit values with
+/// `|a| < 2^31 q`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn montgomery_reduce(even: __m256i, odd: __m256i) -> __m256i {
+    let q = _mm256_set1_epi32(Q);
+    let qinv = _mm256_set1_epi32(QINV);
+    let quotient = |a: __m256i| _mm256_sub_epi64(a, _mm256_mul_epi32(_mm256_mul_epi32(a, qinv), q));
+    _mm256_blend_epi32::<0b1010_1010>(_mm256_srli_epi64::<32>(quotient(even)), quotient(odd))
+}
+
+/// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`: Algorithm 45 over a row. The
+/// 64-bit products are summed and reduced once; the caller keeps the row below 256 terms.
+#[target_feature(enable = "avx2")]
+pub(super) fn dot_minus(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    // `R^2 mod q` in Montgomery form is `R^2 * R mod q`; multiplying by `to_montgomery(R)`
+    // takes `x / R` back to `x`.
+    #[allow(
+        clippy::integer_division_remainder_used,
+        reason = "compile-time constant"
+    )]
+    const R2: i32 = to_montgomery((1 << 32) % (Q as u64));
+    let r2 = Factor::splat(R2);
+    let mut v: Vectors = [_mm256_setzero_si256(); 32];
+    for (i, v) in v.iter_mut().enumerate() {
+        let (mut even, mut odd) = (_mm256_setzero_si256(), _mm256_setzero_si256());
+        for (a, b) in a.iter().zip(b) {
+            let term = widening_multiply(coefficients(a, i), coefficients(b, i));
+            even = _mm256_add_epi64(even, term.0);
+            odd = _mm256_add_epi64(odd, term.1);
+        }
+        if let Some((c, d)) = minus {
+            let term = widening_multiply(coefficients(c, i), coefficients(d, i));
+            even = _mm256_sub_epi64(even, term.0);
+            odd = _mm256_sub_epi64(odd, term.1);
+        }
+        *v = multiply(montgomery_reduce(even, odd), r2);
+    }
+    NttPolynomial::new(store(v))
 }
 
 #[cfg(test)]
