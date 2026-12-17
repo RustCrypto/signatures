@@ -159,6 +159,7 @@ pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 25
 /// Largest `|x mod+- q|` in a chunk. The mask barriers discourage LLVM from
 /// introducing branches on coefficients during the reduction.
 #[inline(never)]
+#[cfg(test)]
 fn infinity_norm_chunk(x: &[Elem; 32]) -> u32 {
     let half = BaseField::Q >> 1;
     // All ones where x stands for x - q.
@@ -184,8 +185,31 @@ fn infinity_norm_chunk(x: &[Elem; 32]) -> u32 {
     v[0]
 }
 
+#[cfg(test)]
 fn ct_max(a: u32, b: u32) -> u32 {
     u32::ct_select(&b, &a, a.ct_gt(&b))
+}
+
+/// Returns a value with the top bit set if a coefficient of `x` has magnitude at least `bound`.
+#[inline(never)]
+fn norm_reaches_array(x: &[Elem; 256], bound: u32) -> u32 {
+    // A coefficient in `[bound, q - bound]` stands for such a value, and there both
+    // differences are negative.
+    let upper = BaseField::Q - bound + 1;
+    let mut reached: [u32; 256] =
+        core::array::from_fn(|i| (bound - 1).wrapping_sub(x[i].0) & x[i].0.wrapping_sub(upper));
+    core::hint::black_box(&mut reached);
+    reached.iter().fold(0, |any, x| any | x)
+}
+
+/// Returns whether the infinity norm of `v` is at least `bound`, for a `bound` from 1 to
+/// `(q + 1) / 2`.
+pub(crate) fn norm_reaches<K: ArraySize>(v: &Vector<K>, bound: u32) -> bool {
+    let mut reached = 0;
+    for p in v.0.iter() {
+        reached |= norm_reaches_array(p.0.as_ref(), bound);
+    }
+    reached >> 31 == 1
 }
 
 /// Computes Algorithm 35 `Power2Round` per coefficient, as `(r1, r0)` with `r0` canonical.
@@ -288,6 +312,7 @@ impl Decompose for Elem {
 #[allow(clippy::module_name_repetitions)] // I can't think of a better name
 pub(crate) trait AlgebraExt: Sized {
     fn mod_plus_minus<M: Unsigned>(&self) -> Self;
+    #[cfg(test)]
     fn infinity_norm(&self) -> Int;
     fn power2round(&self) -> (Self, Self);
     #[cfg(test)]
@@ -315,6 +340,7 @@ impl AlgebraExt for Elem {
     // Note that these two definitions are equivalent if |w| < q/2.  This property holds for all of
     // the signed integers used in this crate, so we can safely use the unsigned version.  However,
     // since mod_plus_minus is also unsigned, we need to unwrap the "negative" values.
+    #[cfg(test)]
     fn infinity_norm(&self) -> u32 {
         let in_lower_half = !self.0.ct_gt(&(BaseField::Q >> 1));
         u32::ct_select(&(BaseField::Q - self.0), &self.0, in_lower_half)
@@ -355,6 +381,7 @@ impl AlgebraExt for Polynomial {
         Self(self.0.iter().map(AlgebraExt::mod_plus_minus::<M>).collect())
     }
 
+    #[cfg(test)]
     fn infinity_norm(&self) -> u32 {
         // Reduce the 256 coefficients in eight chunks to bound stack usage.
         let (chunks, _) = self.0.as_chunks::<32>();
@@ -387,6 +414,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
         Self(self.0.iter().map(AlgebraExt::mod_plus_minus::<M>).collect())
     }
 
+    #[cfg(test)]
     fn infinity_norm(&self) -> u32 {
         self.0.iter().map(AlgebraExt::infinity_norm).fold(0, ct_max)
     }
@@ -713,6 +741,43 @@ pub(crate) mod test {
                 let b = Vector::<U1>::new(Array::from([b]));
                 assert_eq!(add(&a, &b), &a + &b);
                 assert_eq!(sub(&a, &b), &a - &b);
+            }
+        }
+    }
+
+    #[test]
+    fn norm_reaches_matches_the_infinity_norm_for_every_field_element() {
+        let half = BaseField::Q.div_ceil(2);
+        let bounds = [
+            1,
+            2,
+            78,
+            261_692,
+            (1 << 17) - 78,
+            (1 << 19) - 196,
+            261_888,
+            half - 1,
+            half,
+        ];
+        let mut next = 0;
+        while next < Q {
+            let p = Polynomial::new(Array::from_fn(|_| {
+                let x = next.min(Q - 1);
+                next += 1;
+                elem(x)
+            }));
+            for bound in bounds {
+                for (j, x) in p.0.iter().enumerate() {
+                    let single =
+                        Polynomial::new(Array::from_fn(|i| if i == j { *x } else { Elem::new(0) }));
+                    let v = Vector::<U1>::new(Array::from([single]));
+                    assert_eq!(
+                        norm_reaches(&v, bound),
+                        x.infinity_norm() >= bound,
+                        "x = {}, bound = {bound}",
+                        x.0
+                    );
+                }
             }
         }
     }

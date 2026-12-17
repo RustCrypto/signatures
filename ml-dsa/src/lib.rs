@@ -68,7 +68,7 @@ pub use signature::{self, Error, Keypair, SignatureEncoding, Signer, Verifier};
 pub use common::Generate;
 
 use crate::{
-    algebra::{AlgebraExt, Vector},
+    algebra::{Vector, norm_reaches},
     crypto::H,
     hint::Hint,
     param::{ParameterSet, QMinus1},
@@ -119,7 +119,7 @@ impl<P: MlDsaParams> Signature<P> {
         let z = MaybeBox::new(P::decode_z(z));
         let h = Hint::bit_unpack(h)?;
 
-        if z.infinity_norm() >= P::GAMMA1_MINUS_BETA {
+        if norm_reaches(&z, P::GAMMA1_MINUS_BETA) {
             return None;
         }
 
