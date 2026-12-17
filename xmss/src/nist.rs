@@ -20,9 +20,8 @@ use sha2::{
 /// SHA-256 with its output truncated to 192 bits.
 pub type Sha256_192 = TruncateWrapper<Sha256, U24>;
 
-/// XMSS with the seed-dependent WOTS+ key generation specified by SP 800-208.
-///
-/// The per-tree height is `H` and the hypertree order is `O`. A single tree has order zero.
+/// XMSS with the seed-dependent WOTS+ key generation specified by SP 800-208. The per-tree height
+/// is `H` and the hypertree order is `O`.
 #[derive(Debug)]
 pub struct Nist<Hash: OutputSizeUser, H, O>(
     /// The RFC 8391 scheme state.

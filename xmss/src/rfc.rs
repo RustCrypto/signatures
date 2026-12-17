@@ -20,9 +20,6 @@ use sha2::digest::{
 };
 
 /// RFC 8391 implementation with digest `Hash`, per-tree height `H`, and hypertree order `O`.
-///
-/// Order is zero for single-tree XMSS. An XMSS^MT scheme has `O + 1` layers.
-/// See the type aliases in this module for RFC 8391 parameter sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rfc<Hash: OutputSizeUser, H, O> {
     /// The tree index at layer zero.
