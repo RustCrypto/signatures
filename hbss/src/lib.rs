@@ -6,9 +6,6 @@
     html_favicon_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg"
 )]
 
-#[cfg(test)]
-extern crate std;
-
 use core::{
     cmp::Ordering,
     fmt::Debug,

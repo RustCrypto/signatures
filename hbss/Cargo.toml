@@ -1,15 +1,27 @@
 [package]
 name = "hbss"
-version = "0.1.0"
+version = "0.0.0"
+description = "Pure Rust building blocks for hash-based signature schemes"
+authors = ["RustCrypto Developers"]
+license = "Apache-2.0 OR MIT"
+documentation = "https://docs.rs/hbss"
+homepage = "https://github.com/RustCrypto/signatures/tree/master/hbss"
+repository = "https://github.com/RustCrypto/signatures"
+readme = "README.md"
+categories = ["cryptography", "no-std"]
+keywords = ["crypto", "signature", "hash-based", "merkle", "winternitz"]
 edition = "2024"
+rust-version = "1.85"
 
 [dependencies]
 digest = "0.11.3"
+
+# optional dependencies
 spki = { version = "0.8.1", optional = true, default-features = false }
 
 [features]
-spki = ["dep:spki"]
 alloc = ["spki?/alloc"]
+spki = ["dep:spki"]
 
 [lints]
 workspace = true
