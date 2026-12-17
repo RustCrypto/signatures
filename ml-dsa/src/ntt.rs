@@ -60,8 +60,15 @@ pub(crate) fn dot_minus(
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if avx2_cpuid::get() {
         assert_eq!(a.len(), b.len(), "operands must have the same length");
-        // With the subtracted product, at most 256 products below `q^2` are summed.
-        assert!(a.len() < montgomery::pointwise_max_terms::<BaseField>());
+
+        // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
+        // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
+        // n(q - 1) < 2^31, so both extremes fit the AVX2 bound |sum| < 2^31 q.
+        assert!(
+            a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
+            "too many terms"
+        );
+
         #[allow(unsafe_code)]
         // SAFETY: AVX2 support was detected above.
         return unsafe { avx2::dot_minus(a, b, minus) };
@@ -188,7 +195,10 @@ impl MultiplyNtt for BaseField {
 #[cfg(test)]
 #[allow(clippy::as_conversions)]
 #[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::integer_division_remainder_used, reason = "public test inputs")]
 mod test {
+    extern crate alloc;
+
     use super::*;
     use hybrid_array::{
         Array,
@@ -271,6 +281,29 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dot_minus_at_term_limit() {
+        // Each lane accumulates the largest product, (q - 1)^2 = 1 mod q.
+        // Reuse one heap-backed row to keep 256 KiB off the test stack.
+        let splat = |x| NttPolynomial::new(Array([Elem::new(x); 256]));
+        let row = alloc::vec![splat(BaseField::Q - 1); 256];
+        let minus = Some((&row[0], &row[0]));
+
+        // The empty row with subtraction reaches the most negative accumulator.
+        for dot in [dot_minus, dot_minus_portable] {
+            assert_eq!(dot(&row, &row, None), splat(256));
+            assert_eq!(dot(&row, &row, minus), splat(255));
+            assert_eq!(dot(&[], &[], minus), row[0]);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "too many terms")]
+    fn dot_minus_rejects_one_term_past_limit() {
+        let row = alloc::vec![NttPolynomial::default(); 257];
+        let _ = dot_minus(&row, &row, None);
     }
 
     #[test]

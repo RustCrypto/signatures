@@ -1,7 +1,7 @@
-//! Algorithms 41 and 42 with AVX2 intrinsics.
+//! FIPS 204 Algorithms 41, 42, and 45 with AVX2 intrinsics.
 //!
-//! The arithmetic is the portable one on eight lanes. The layers shorter than a vector move
-//! their operands into whole vectors first.
+//! Short NTT layers move their operands into whole vectors. Pointwise products
+//! accumulate in 64-bit lanes so the row sum can be reduced once per coefficient.
 
 #![allow(
     clippy::as_conversions,
@@ -17,13 +17,12 @@ use core::arch::x86_64::{
     _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 use hybrid_array::{Array, typenum::U256};
-use module_lattice::Field;
+use module_lattice::montgomery::MontgomeryField;
 
-const Q: i32 = BaseField::Q.cast_signed();
+const Q: i32 = BaseField::MONTGOMERY.q();
 
 /// `q^-1 mod 2^32`.
-const QINV: i32 = 58_728_449;
-const _: () = assert!(Q.wrapping_mul(QINV) == 1);
+const QINV: i32 = BaseField::MONTGOMERY.qinv();
 
 /// `base^exponent mod q`.
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
@@ -446,22 +445,15 @@ fn montgomery_reduce(even: __m256i, odd: __m256i) -> __m256i {
     _mm256_blend_epi32::<0b1010_1010>(_mm256_srli_epi64::<32>(quotient(even)), quotient(odd))
 }
 
-/// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`: Algorithm 45 over a row. The
-/// 64-bit products are summed and reduced once; the caller keeps the row below 256 terms.
+/// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
+/// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
 #[target_feature(enable = "avx2")]
 pub(super) fn dot_minus(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
-    // `R^2 mod q` in Montgomery form is `R^2 * R mod q`; multiplying by `to_montgomery(R)`
-    // takes `x / R` back to `x`.
-    #[allow(
-        clippy::integer_division_remainder_used,
-        reason = "compile-time constant"
-    )]
-    const R2: i32 = to_montgomery((1 << 32) % (Q as u64));
-    let r2 = Factor::splat(R2);
+    let r2 = Factor::splat(BaseField::MONTGOMERY.r2());
     let mut v: Vectors = [_mm256_setzero_si256(); 32];
     for (i, v) in v.iter_mut().enumerate() {
         let (mut even, mut odd) = (_mm256_setzero_si256(), _mm256_setzero_si256());
@@ -475,6 +467,9 @@ pub(super) fn dot_minus(
             even = _mm256_sub_epi64(even, term.0);
             odd = _mm256_sub_epi64(odd, term.1);
         }
+
+        // For R = 2^32, reducing the sum s gives s/R mod q. Montgomery
+        // multiplication by R^2 restores (s/R) * R^2 / R = s mod q.
         *v = multiply(montgomery_reduce(even, odd), r2);
     }
     NttPolynomial::new(store(v))
@@ -486,7 +481,7 @@ pub(super) fn dot_minus(
 #[allow(clippy::cast_possible_wrap, reason = "tests")]
 mod tests {
     use super::*;
-    use module_lattice::montgomery::{MontgomeryField, fqmul};
+    use module_lattice::montgomery::fqmul;
 
     fn lanes(v: __m256i) -> [i32; 8] {
         // SAFETY: both types are 32 bytes of plain data.
