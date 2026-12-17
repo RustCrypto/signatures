@@ -619,6 +619,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hbss"
+version = "0.1.0"
+dependencies = [
+ "digest",
+ "spki",
+]
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

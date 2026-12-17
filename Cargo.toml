@@ -13,6 +13,7 @@ members = [
     "rfc6979",
     "slh-dsa",
     "xmss",
+    "hbss",
 ]
 # Build the freestanding driver from ml-dsa/checkct to load its target configuration.
 default-members = [
@@ -26,6 +27,7 @@ default-members = [
     "rfc6979",
     "slh-dsa",
     "xmss",
+    "hbss",
 ]
 
 [workspace.dependencies]
