@@ -17,6 +17,25 @@ use crate::{
     address::{Address, WotsHash, WotsPrf},
 };
 
+/// Children of a node in a batch of `H` calls. When climbing an authentication
+/// path, the output slot already holds one child, so only its sibling is needed.
+pub(crate) enum HInput<'a, N: ArraySize> {
+    Pair(&'a Array<u8, N>, &'a Array<u8, N>),
+    LeftSibling(&'a Array<u8, N>),
+    RightSibling(&'a Array<u8, N>),
+}
+
+impl<'a, N: ArraySize> HInput<'a, N> {
+    /// Return the children in left-to-right order before overwriting `node`.
+    fn children(self, node: &'a Array<u8, N>) -> (&'a Array<u8, N>, &'a Array<u8, N>) {
+        match self {
+            Self::Pair(left, right) => (left, right),
+            Self::LeftSibling(left) => (left, node),
+            Self::RightSibling(right) => (node, right),
+        }
+    }
+}
+
 /// A trait specifying the hash functions described in FIPS-205 section 10
 pub(crate) trait HashSuite: Sized + Clone + Debug {
     type N: ArraySize + Debug + Clone + PartialEq + Eq;
@@ -81,6 +100,11 @@ pub(crate) trait HashSuite: Sized + Clone + Debug {
         }
     }
 
+    /// Whether to buffer small FORS subtrees for parallel hashing during signing.
+    fn batch_fors_subtrees(&self) -> bool {
+        false
+    }
+
     /// `prf_sk` for many addresses: `out[i]` is computed under `adrs` after `at(&mut adrs, i)`.
     /// May be reimplemented to compute several values in parallel.
     fn prf_sk_many<A: Address + Clone>(
@@ -113,20 +137,18 @@ pub(crate) trait HashSuite: Sized + Clone + Debug {
         }
     }
 
-    /// `h` for many independent pairs: `out[i]` is the hash of `pairs[2 * i]` and
-    /// `pairs[2 * i + 1]` under `adrs` after `at(&mut adrs, i)`.
-    /// May be reimplemented to compute several values in parallel.
-    fn h_many<A: Address + Clone>(
+    /// Hash independent pairs. For each output slot, `at` sets the parent
+    /// address and supplies both children or the sibling of the current node.
+    fn h_many<'a, A: Address + Clone>(
         &self,
         adrs: &A,
-        at: impl Fn(&mut A, usize),
-        pairs: &[Array<u8, Self::N>],
+        at: impl Fn(&mut A, usize) -> HInput<'a, Self::N>,
         out: &mut [Array<u8, Self::N>],
     ) {
         let mut adrs = adrs.clone();
-        for (i, (out, pair)) in out.iter_mut().zip(pairs.as_chunks::<2>().0).enumerate() {
-            at(&mut adrs, i);
-            *out = self.h(&adrs, &pair[0], &pair[1]);
+        for (i, node) in out.iter_mut().enumerate() {
+            let (left, right) = at(&mut adrs, i).children(node);
+            *node = self.h(&adrs, left, right);
         }
     }
 

@@ -2,7 +2,7 @@ use core::fmt::Debug;
 
 use crate::address::{Address, WotsHash, WotsPrf};
 use crate::fors::ForsParams;
-use crate::hashes::HashSuite;
+use crate::hashes::{HInput, HashSuite};
 use crate::hypertree::HypertreeParams;
 use crate::wots::WotsParams;
 use crate::xmss::XmssParams;
@@ -80,49 +80,24 @@ impl<N: ArraySize> BackendClosure for PrfChains<'_, N> {
     }
 }
 
-/// Where the message of each hash in a [`Many`] batch comes from.
-enum Input<'a, N: ArraySize> {
-    /// The output slot itself, which is overwritten (`F`).
-    InPlace,
-    /// The same bytes for every hash (`PRF` with `SK.seed`).
-    Fixed(&'a [u8]),
-    /// Two adjacent values per hash (`H`).
-    Pairs(&'a [Array<u8, N>]),
-}
-
-/// Independent single-block hashes under one address with a per-hash adjustment, as many at a
-/// time as the backend supports.
-struct Many<'a, N: ArraySize, A, S> {
-    pk_seed: &'a [u8],
-    adrs: &'a A,
-    at: S,
-    input: Input<'a, N>,
+/// Independent single-block hashes, as many at a time as the backend supports.
+/// Each input is absorbed before its output slot is overwritten.
+struct Many<'a, N: ArraySize, F> {
+    absorb_one: F,
     out: &'a mut [Array<u8, N>],
 }
 
-impl<N: ArraySize, A: Address + Clone, S: Fn(&mut A, usize)> BackendClosure for Many<'_, N, A, S> {
+impl<N: ArraySize, F: FnMut(usize, &Array<u8, N>) -> State1600> BackendClosure for Many<'_, N, F> {
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    fn call_once<B: Backend>(self) {
+    fn call_once<B: Backend>(mut self) {
         let par_f1600 = B::get_par_f1600();
         let mut states = ParState1600::<B>::default();
-        let mut adrs = self.adrs.clone();
         let mut first = 0;
 
         for group in self.out.chunks_mut(B::ParSize1600::USIZE) {
             for (i, (state, out)) in states.iter_mut().zip(group.iter()).enumerate() {
-                let i = first + i;
-                (self.at)(&mut adrs, i);
-                *state = match self.input {
-                    Input::InPlace => absorb(self.pk_seed, adrs.as_ref(), out, &[]),
-                    Input::Fixed(m) => absorb(self.pk_seed, adrs.as_ref(), m, &[]),
-                    Input::Pairs(pairs) => absorb(
-                        self.pk_seed,
-                        adrs.as_ref(),
-                        &pairs[2 * i],
-                        &pairs[2 * i + 1],
-                    ),
-                };
+                *state = (self.absorb_one)(first + i, out);
             }
             par_f1600(&mut states);
             for (state, out) in states.iter().zip(group.iter_mut()) {
@@ -307,6 +282,9 @@ where
         output
     }
 
+    // Inlining the SHAKE state into recursive tree walks reserves space for
+    // it at every level, even though only one parent is hashed at a time.
+    #[inline(never)]
     fn h(
         &self,
         adrs: &impl Address,
@@ -335,6 +313,21 @@ where
         output
     }
 
+    fn batch_fors_subtrees(&self) -> bool {
+        // Ask the selected backend so this also works with runtime dispatch.
+        struct IsParallel<'a>(&'a mut bool);
+
+        impl BackendClosure for IsParallel<'_> {
+            fn call_once<B: Backend>(self) {
+                *self.0 = B::ParSize1600::USIZE > 1;
+            }
+        }
+
+        let mut parallel = false;
+        self.keccak.with_backend(IsParallel(&mut parallel));
+        parallel
+    }
+
     fn prf_sk_many<A: Address + Clone>(
         &self,
         sk_seed: &SkSeed<Self::N>,
@@ -342,11 +335,17 @@ where
         at: impl Fn(&mut A, usize),
         out: &mut [Array<u8, Self::N>],
     ) {
+        let mut adrs = adrs.clone();
         self.keccak.with_backend(Many {
-            pk_seed: &self.pk_seed[..N::USIZE],
-            adrs,
-            at,
-            input: Input::Fixed(sk_seed.as_ref()),
+            absorb_one: |i, _: &Array<u8, N>| {
+                at(&mut adrs, i);
+                absorb(
+                    &self.pk_seed[..N::USIZE],
+                    adrs.as_ref(),
+                    sk_seed.as_ref(),
+                    &[],
+                )
+            },
             out,
         });
     }
@@ -357,27 +356,28 @@ where
         at: impl Fn(&mut A, usize),
         vals: &mut [Array<u8, Self::N>],
     ) {
+        let mut adrs = adrs.clone();
         self.keccak.with_backend(Many {
-            pk_seed: &self.pk_seed[..N::USIZE],
-            adrs,
-            at,
-            input: Input::InPlace,
+            absorb_one: |i, node: &Array<u8, N>| {
+                at(&mut adrs, i);
+                absorb(&self.pk_seed[..N::USIZE], adrs.as_ref(), node, &[])
+            },
             out: vals,
         });
     }
 
-    fn h_many<A: Address + Clone>(
+    fn h_many<'a, A: Address + Clone>(
         &self,
         adrs: &A,
-        at: impl Fn(&mut A, usize),
-        pairs: &[Array<u8, Self::N>],
+        at: impl Fn(&mut A, usize) -> HInput<'a, Self::N>,
         out: &mut [Array<u8, Self::N>],
     ) {
+        let mut adrs = adrs.clone();
         self.keccak.with_backend(Many {
-            pk_seed: &self.pk_seed[..N::USIZE],
-            adrs,
-            at,
-            input: Input::Pairs(pairs),
+            absorb_one: |i, node: &Array<u8, N>| {
+                let (left, right) = at(&mut adrs, i).children(node);
+                absorb(&self.pk_seed[..N::USIZE], adrs.as_ref(), left, right)
+            },
             out,
         });
     }
