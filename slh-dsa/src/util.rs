@@ -95,17 +95,17 @@ mod tests {
     use typenum::U;
 
     fn test_base_2b<OutLen: ArraySize, B: Unsigned>(x: &[u8]) {
-        if x.len() < (OutLen::USIZE * B::USIZE + 7) / 8 {
+        let bits = OutLen::USIZE * B::USIZE;
+        let bytes = bits.div_ceil(8);
+        if x.len() < bytes {
             return; // TODO: enforce this at the prop level
         }
 
         let a = base_2b::<OutLen, B>(x);
-        let mut b = BoxedUint::from_be_slice_vartime(&x[..(OutLen::USIZE * B::USIZE + 7) / 8]);
+        let mut b = BoxedUint::from_be_slice_vartime(&x[..bytes]);
 
-        if (B::USIZE * OutLen::USIZE) % 8 != 0 {
-            // Clear lower bits of b
-            b >>= 8 - ((B::USIZE * OutLen::USIZE) % 8);
-        }
+        // Keep the high `bits` bits and discard any unused bits in the last byte.
+        b >>= bytes * 8 - bits;
 
         let c: BoxedUint = a.iter().fold(
             BoxedUint::zero_with_precision(b.bits_precision()),

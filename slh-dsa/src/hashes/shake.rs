@@ -35,8 +35,8 @@ fn absorb(pk_seed: &[u8], adrs: &[u8], m: &[u8]) -> State1600 {
     block[RATE - 1] |= 0x80;
 
     let mut state = State1600::default();
-    for (word, chunk) in state.iter_mut().zip(block.chunks_exact(8)) {
-        *word = u64::from_le_bytes(chunk.try_into().expect("chunk is 8 bytes"));
+    for (word, &chunk) in state.iter_mut().zip(block.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(chunk);
     }
     state
 }

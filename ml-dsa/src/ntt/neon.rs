@@ -288,13 +288,12 @@ fn ntt_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         }
     }
 
-    for (j, block) in v.chunks_exact_mut(8).enumerate() {
-        let mut x: [_; 8] = core::array::from_fn(|m| block[m]);
-        ntt_layers(&mut x, 8, j);
+    for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        ntt_layers(block, 8, j);
 
-        for (pair, out) in x.chunks_exact(2).zip(block.chunks_exact_mut(2)).enumerate() {
-            let (i, (pair, out)) = (4 * j + pair, out);
-            let (a, b) = swap_halves(pair[0], pair[1]);
+        for (pair, out) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let i = 4 * j + pair;
+            let (a, b) = swap_halves(out[0], out[1]);
             let zeta = (lanes(&NTT_LEN_2.plain[i]), lanes(&NTT_LEN_2.twisted[i]));
             let (a, b) = butterfly(a, b, zeta.0, zeta.1);
 
@@ -322,14 +321,10 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     let mut v = load(input);
 
     // Eight layers take canonical values to at most `256 (q - 1) < 2^31`.
-    for (j, block) in v.chunks_exact_mut(8).enumerate() {
-        let mut x = [vdupq_n_s32(0); 8];
-        for (pair, (input, out)) in block.chunks_exact(2).zip(x.chunks_exact_mut(2)).enumerate() {
+    for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        for (pair, out) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let i = 4 * j + pair;
-            let (a, b) = (
-                vuzp1q_s32(input[0], input[1]),
-                vuzp2q_s32(input[0], input[1]),
-            );
+            let (a, b) = (vuzp1q_s32(out[0], out[1]), vuzp2q_s32(out[0], out[1]));
             let zeta = (
                 lanes(&NTT_INVERSE_LEN_1.plain[i]),
                 lanes(&NTT_INVERSE_LEN_1.twisted[i]),
@@ -346,8 +341,7 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
             (out[0], out[1]) = swap_halves(a, b);
         }
 
-        ntt_inverse_layers(&mut x, 8, j);
-        block.copy_from_slice(&x);
+        ntt_inverse_layers(block, 8, j);
     }
 
     let scale = (
