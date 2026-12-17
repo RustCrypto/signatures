@@ -124,42 +124,48 @@ pub trait SigningKeyLen: VerifyingKeyLen {
     type SkLen: ArraySize;
 }
 
+/// A trait specifying the length of a signing key [`Seed`] for a given parameter set
+pub trait SigningKeySeedLen {
+    /// The length of the seed in bytes
+    type SeedLen: ArraySize;
+}
+
+/// SLH-DSA seeds are the concatenation `SK.seed || SK.prf || PK.seed`, from which a
+/// [`SigningKey`] can be deterministically generated.
+///
+/// They are private keys, and must be kept secret. Each component is `n` bytes long, so seeds
+/// are 48, 72 or 96 bytes depending on the security level of the parameter set.
+pub type Seed<P> = Array<u8, <P as SigningKeySeedLen>::SeedLen>;
+
 impl<P: ParameterSet> SigningKey<P> {
     /// Create a new `SigningKey` from a cryptographic random number generator
     pub fn new<R: CryptoRng + ?Sized>(rng: &mut R) -> Self {
         let sk_seed = SkSeed::new(rng);
         let sk_prf = SkPrf::new(rng);
         let pk_seed = PkSeed::new(rng);
-        Self::from_seed(sk_seed, sk_prf, pk_seed)
+        Self::from_seed_parts(sk_seed, sk_prf, pk_seed)
     }
 
-    /// Deterministically generate a signing key from the specified seeds.
+    /// Deterministically generate a signing key from the specified [`Seed`].
     ///
-    /// This method reflects the `slh_keygen_internal` algorithm from FIPS 205 (Algorithm 18).
+    /// This method reflects the `slh_keygen_internal` algorithm from FIPS 205 (Algorithm 18),
+    /// where `seed` is the concatenation `SK.seed || SK.prf || PK.seed`.
     ///
-    /// Each of `sk_seed` (`SK.seed`), `sk_prf` (`SK.prf`) and `pk_seed` (`PK.seed`) must be
-    /// `P::N` bytes long. The caller is responsible for ensuring the seeds have sufficient
-    /// entropy: the security of the resulting key depends entirely on them. To generate a
-    /// key from a random number generator instead, use [`SigningKey::new`].
-    ///
-    /// # Errors
-    /// Returns an error if any of the seeds is not `P::N` bytes long.
-    pub fn from_seeds(sk_seed: &[u8], sk_prf: &[u8], pk_seed: &[u8]) -> Result<Self, Error> {
-        if [sk_seed, sk_prf, pk_seed]
-            .iter()
-            .any(|seed| seed.len() != P::N::USIZE)
-        {
-            return Err(Error::new());
-        }
-
-        Ok(Self::from_seed(
+    /// The seed must be generated using a cryptographically secure source of randomness: the
+    /// security of the resulting key depends entirely on it. To generate a random key, use
+    /// [`SigningKey::new`].
+    #[must_use]
+    pub fn from_seed(seed: &Seed<P>) -> Self {
+        let (sk_seed, rest) = seed.split_at(P::N::USIZE);
+        let (sk_prf, pk_seed) = rest.split_at(P::N::USIZE);
+        Self::from_seed_parts(
             SkSeed::from(sk_seed),
             SkPrf::from(sk_prf),
             PkSeed::from(pk_seed),
-        ))
+        )
     }
 
-    fn from_seed(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
+    fn from_seed_parts(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
         let mut adrs = WotsHash::default();
         adrs.layer_adrs.set(P::D::U32 - 1);
         let xmss = P::new_from_pk_seed(&pk_seed);
@@ -182,7 +188,7 @@ impl<P: ParameterSet> SigningKey<P> {
         let sk_seed = SkSeed::from(sk_seed);
         let sk_prf = SkPrf::from(sk_prf);
         let pk_seed = PkSeed::from(pk_seed);
-        Self::from_seed(sk_seed, sk_prf, pk_seed)
+        Self::from_seed_parts(sk_seed, sk_prf, pk_seed)
     }
 
     #[doc(hidden)]
@@ -401,9 +407,31 @@ impl<M> SigningKeyLen for Shake<U32, M> {
     type SkLen = U<{ 4 * 32 }>;
 }
 
+impl<M> SigningKeySeedLen for Sha2L1<U16, M> {
+    type SeedLen = U<{ 3 * 16 }>;
+}
+
+impl<M> SigningKeySeedLen for Sha2L35<U24, M> {
+    type SeedLen = U<{ 3 * 24 }>;
+}
+impl<M> SigningKeySeedLen for Sha2L35<U32, M> {
+    type SeedLen = U<{ 3 * 32 }>;
+}
+
+impl<M> SigningKeySeedLen for Shake<U16, M> {
+    type SeedLen = U<{ 3 * 16 }>;
+}
+impl<M> SigningKeySeedLen for Shake<U24, M> {
+    type SeedLen = U<{ 3 * 24 }>;
+}
+impl<M> SigningKeySeedLen for Shake<U32, M> {
+    type SeedLen = U<{ 3 * 32 }>;
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::{ParameterSet, SigningKey, util::macros::test_parameter_sets};
+    use crate::{ParameterSet, Seed, SigningKey, util::macros::test_parameter_sets};
+    use typenum::Unsigned;
 
     fn test_serialize_deserialize<P: ParameterSet>() {
         let mut rng = rand::rng();
@@ -425,33 +453,15 @@ mod tests {
     #[cfg(feature = "alloc")]
     test_parameter_sets!(test_serialize_deserialize_vec);
 
-    fn test_from_seeds_matches_new<P: ParameterSet>() {
-        use typenum::Unsigned;
-
+    fn test_from_seed_matches_new<P: ParameterSet>() {
         let mut rng = rand::rng();
         let sk = SigningKey::<P>::new(&mut rng);
         let bytes = sk.to_bytes();
-        let (sk_seed, rest) = bytes.split_at(P::N::USIZE);
-        let (sk_prf, rest) = rest.split_at(P::N::USIZE);
-        let pk_seed = &rest[..P::N::USIZE];
-        let sk2 = SigningKey::<P>::from_seeds(sk_seed, sk_prf, pk_seed).unwrap();
-        assert_eq!(sk, sk2);
+        // A serialized signing key is its seed followed by `PK.root`
+        let seed = Seed::<P>::try_from(&bytes[..P::SeedLen::USIZE]).unwrap();
+        assert_eq!(sk, SigningKey::<P>::from_seed(&seed));
     }
-    test_parameter_sets!(test_from_seeds_matches_new);
-
-    fn test_from_seeds_fail_on_incorrect_length<P: ParameterSet>() {
-        use typenum::Unsigned;
-
-        let bytes = [0u8; 64];
-        let good = &bytes[..P::N::USIZE];
-        for bad_len in [0, P::N::USIZE - 1, P::N::USIZE + 1] {
-            let bad = &bytes[..bad_len];
-            assert!(SigningKey::<P>::from_seeds(bad, good, good).is_err());
-            assert!(SigningKey::<P>::from_seeds(good, bad, good).is_err());
-            assert!(SigningKey::<P>::from_seeds(good, good, bad).is_err());
-        }
-    }
-    test_parameter_sets!(test_from_seeds_fail_on_incorrect_length);
+    test_parameter_sets!(test_from_seed_matches_new);
 
     #[test]
     fn test_deserialize_fail_on_incorrect_length() {
