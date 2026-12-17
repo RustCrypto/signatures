@@ -11,9 +11,6 @@ spki = { version = "0.8.1", optional = true, default-features = false }
 spki = ["dep:spki"]
 alloc = ["spki?/alloc"]
 
-[dev-dependencies]
-criterion = "0.8.2"
-
 [lints]
 workspace = true
 
