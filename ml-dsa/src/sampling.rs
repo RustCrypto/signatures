@@ -410,6 +410,46 @@ mod test {
     }
 
     #[test]
+    fn rej_ntt_coeffs_from_every_mask() {
+        for mask in 0u8..=u8::MAX {
+            // Each set bit selects a distinct coefficient below q so a permutation is
+            // observable. Encode q for rejected lanes and set the bit Algorithm 14 discards.
+            let mut bytes = [0u8; 32];
+            for (lane, chunk) in (0..8).zip(bytes.as_chunks_mut::<3>().0) {
+                let z = if mask & (1 << lane) != 0 {
+                    BaseField::Q - 1 - lane
+                } else {
+                    BaseField::Q
+                };
+                chunk.copy_from_slice(&(z | (1 << 23)).to_le_bytes()[..3]);
+            }
+
+            // Both lengths encode the same ten candidates. Only 32 bytes permit an AVX2
+            // load, which consumes 24 bytes and leaves 1 and 2 for the scalar loop.
+            bytes[24] = 1;
+            bytes[27] = 2;
+            for start in 0..=256 {
+                let mut expected = [Elem::new(42); 256];
+                let expected_n = rej_ntt_coeffs_reference(&mut expected, start, &bytes);
+
+                for len in [31, 32] {
+                    let mut coeffs = [Elem::new(42); 256];
+                    let n = rej_ntt_coeffs(&mut coeffs, start, &bytes[..len]);
+                    assert_eq!(
+                        n, expected_n,
+                        "mask = {mask:#04x}, start = {start}, len = {len}"
+                    );
+                    assert_eq!(
+                        coeffs[..n],
+                        expected[..n],
+                        "mask = {mask:#04x}, start = {start}, len = {len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn coeff_from_half_byte_matches_fips_204() {
         for eta in [Eta::Two, Eta::Four] {
             for b in 0..16 {
