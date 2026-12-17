@@ -270,7 +270,10 @@ pub(crate) trait ForsParams: HypertreeParams {
     ) {
         debug_assert_eq!(sig.len(), ForsSignature::<Self>::NODES);
         let indices = base_2b::<Self::K, Self::A>(md);
-        for (i, tree) in (0..Self::K::U32).zip(sig.chunks_exact_mut(Self::A::USIZE + 1)) {
+        // The chunk size depends on the parameter set, so `as_chunks` can't take it.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
+        let trees = sig.chunks_exact_mut(Self::A::USIZE + 1);
+        for (i, tree) in (0..Self::K::U32).zip(trees) {
             let (sk, auth) = tree.split_first_mut().expect("A + 1 nodes per tree");
             *sk = self.fors_sk_gen(
                 sk_seed,

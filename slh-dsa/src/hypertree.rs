@@ -87,6 +87,8 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
         sig: &mut [Array<u8, Self::N>],
     ) {
         debug_assert_eq!(sig.len(), HypertreeSig::<Self>::NODES);
+        // The chunk size depends on the parameter set, so `as_chunks` can't take it.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         let mut layers = sig.chunks_exact_mut(XmssSig::<Self>::NODES);
         let mut adrs = WotsHash::default();
         // Currently no parameter set supports more than 2^64 trees
@@ -141,6 +143,8 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
         pk_root: &Array<u8, Self::N>,
     ) -> bool {
         debug_assert_eq!(sig.len(), HypertreeSig::<Self>::NODES);
+        // The chunk size depends on the parameter set, so `as_chunks` can't take it.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         let mut layers = sig.chunks_exact(XmssSig::<Self>::NODES);
         let mut adrs = WotsHash::default();
         adrs.tree_adrs_low.set(idx_tree);
