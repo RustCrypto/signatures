@@ -81,6 +81,55 @@ pub(crate) trait HashSuite: Sized + Clone + Debug {
         }
     }
 
+    /// `prf_sk` for many addresses: `out[i]` is computed under `adrs` after `at(&mut adrs, i)`.
+    /// May be reimplemented to compute several values in parallel.
+    fn prf_sk_many<A: Address + Clone>(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        let mut adrs = adrs.clone();
+        for (i, out) in out.iter_mut().enumerate() {
+            at(&mut adrs, i);
+            *out = self.prf_sk(sk_seed, &adrs);
+        }
+    }
+
+    /// `f` for many independent inputs, in place: `vals[i]` is replaced by its hash under
+    /// `adrs` after `at(&mut adrs, i)`.
+    /// May be reimplemented to compute several values in parallel.
+    fn f_many<A: Address + Clone>(
+        &self,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        vals: &mut [Array<u8, Self::N>],
+    ) {
+        let mut adrs = adrs.clone();
+        for (i, val) in vals.iter_mut().enumerate() {
+            at(&mut adrs, i);
+            *val = self.f(&adrs, val);
+        }
+    }
+
+    /// `h` for many independent pairs: `out[i]` is the hash of `pairs[2 * i]` and
+    /// `pairs[2 * i + 1]` under `adrs` after `at(&mut adrs, i)`.
+    /// May be reimplemented to compute several values in parallel.
+    fn h_many<A: Address + Clone>(
+        &self,
+        adrs: &A,
+        at: impl Fn(&mut A, usize),
+        pairs: &[Array<u8, Self::N>],
+        out: &mut [Array<u8, Self::N>],
+    ) {
+        let mut adrs = adrs.clone();
+        for (i, (out, pair)) in out.iter_mut().zip(pairs.as_chunks::<2>().0).enumerate() {
+            at(&mut adrs, i);
+            *out = self.h(&adrs, &pair[0], &pair[1]);
+        }
+    }
+
     /// The WOTS+ chaining function (FIPS-205 Algorithm 4) applied to many chains: `vals[i]` is
     /// replaced by the result of applying `f` to it `steps[i]` times, starting at hash address
     /// `start[i]`, under `adrs` with its chain address set to `i`.
