@@ -1,7 +1,7 @@
 //! Signing-stage probes. No intermediate value is declassified.
 use crate::{
     B64, MlDsaParams,
-    algebra::{AlgebraExt, NttPolynomial, NttVector, Vector},
+    algebra::{NttPolynomial, NttVector, Vector, norm_reaches},
     driver::secret_poly,
     param::MaskSamplingSize,
     params::Params,
@@ -11,7 +11,7 @@ use crate::{
 };
 use checkct_macros::checkct;
 use core::hint::black_box;
-use hybrid_array::{Array, ArraySize};
+use hybrid_array::{Array, ArraySize, typenum::Unsigned};
 use ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
 
 fn secret_vector<K: ArraySize>() -> Vector<K> {
@@ -77,7 +77,12 @@ fn response<P: MlDsaParams>() {
         &secret_ntt_vector(),
     );
     // Check both complete norm computations, stopping before rejection branches.
-    black_box((z.infinity_norm(), r0.infinity_norm(), z, r0));
+    black_box((
+        norm_reaches(&z, P::GAMMA1_MINUS_BETA),
+        norm_reaches(&r0, P::GAMMA2_MINUS_BETA),
+        z,
+        r0,
+    ));
 }
 
 fn hint_polynomials<P: MlDsaParams>() {
@@ -86,7 +91,7 @@ fn hint_polynomials<P: MlDsaParams>() {
         &NttPolynomial::new(secret_poly().0),
         &secret_ntt_vector(),
     );
-    black_box((ct0.infinity_norm(), r));
+    black_box((norm_reaches(&ct0, P::Gamma2::U32), r));
 }
 
 fn hint<P: MlDsaParams>() {

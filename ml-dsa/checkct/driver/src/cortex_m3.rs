@@ -2,13 +2,14 @@
 //! Arguments stay opaque so LLVM cannot specialize the arithmetic to a test key.
 use crate::{
     MlDsaParams,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector, decompose},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector, decompose, norm_reaches},
     hint::Hint,
     ntt::{Ntt, NttInverse},
     params::Params,
     signing_steps,
 };
 use core::hint::black_box;
+use hybrid_array::typenum::Unsigned;
 use ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
 
 struct Inputs<P: MlDsaParams> {
@@ -29,7 +30,11 @@ fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
     let signing_steps::Response { z, r0 } =
         signing_steps::response::<P>(&input.y, &w0, &c_hat, &input.s1_hat, &input.s2_hat);
     let (ct0, r) = signing_steps::hint_polynomials::<P>(&r0, &c_hat, &input.t0_hat);
-    black_box((z.infinity_norm(), r0.infinity_norm(), ct0.infinity_norm()));
+    black_box((
+        norm_reaches(&z, P::GAMMA1_MINUS_BETA),
+        norm_reaches(&r0, P::GAMMA2_MINUS_BETA),
+        norm_reaches(&ct0, P::Gamma2::U32),
+    ));
     black_box(Hint::<P>::from_low_bits(&r, &w1));
 }
 

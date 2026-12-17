@@ -1,6 +1,8 @@
 use crate::{
     algebra::{self, AlgebraExt, BaseField, Elem, NttPolynomial, Polynomial, Vector},
     ntt::{Ntt, NttInverse},
+    param::SignatureParams,
+    params::Params,
     rng::{PrivateRng, PublicRng},
 };
 use checkct_macros::checkct;
@@ -40,7 +42,13 @@ probe!(field_neg, -secret_elem());
 probe!(power2round, secret_poly().power2round());
 probe!(decompose_44, decompose::<MlDsa44>());
 probe!(decompose_65_87, decompose::<MlDsa65>());
-probe!(infinity_norm, secret_poly().infinity_norm());
+probe!(
+    norm_reaches,
+    algebra::norm_reaches(
+        &Vector::<U1>::new(Array::from([secret_poly()])),
+        Params::<MlDsa65>::GAMMA1_MINUS_BETA,
+    )
+);
 probe!(ntt, secret_poly().ntt());
 probe!(
     ntt_inverse,
