@@ -2,7 +2,7 @@
 //! Arguments stay opaque so LLVM cannot specialize the arithmetic to a test key.
 use crate::{
     MlDsaParams,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector, negate},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector, decompose},
     hint::Hint,
     ntt::{Ntt, NttInverse},
     params::Params,
@@ -23,15 +23,14 @@ struct Inputs<P: MlDsaParams> {
 fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
     let w = (&input.matrix * &input.y.ntt()).ntt_inverse();
     black_box(w.power2round());
-    black_box(w.high_bits::<P::TwoGamma2>());
+    let (w1, w0) = decompose::<P::K, P::TwoGamma2>(&w);
 
     let c_hat = input.c.ntt();
-    let signing_steps::Response { z, cs2, r0 } =
-        signing_steps::response::<P>(&input.y, &w, &c_hat, &input.s1_hat, &input.s2_hat);
-    let (ct0, r) = signing_steps::hint_polynomials::<P>(&w, &cs2, &c_hat, &input.t0_hat);
+    let signing_steps::Response { z, r0 } =
+        signing_steps::response::<P>(&input.y, &w0, &c_hat, &input.s1_hat, &input.s2_hat);
+    let (ct0, r) = signing_steps::hint_polynomials::<P>(&r0, &c_hat, &input.t0_hat);
     black_box((z.infinity_norm(), r0.infinity_norm(), ct0.infinity_norm()));
-    let minus_ct0 = negate(&ct0);
-    black_box(Hint::<P>::new(&minus_ct0, &r));
+    black_box(Hint::<P>::from_low_bits(&r, &w1));
 }
 
 #[unsafe(no_mangle)]

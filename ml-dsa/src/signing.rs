@@ -4,7 +4,7 @@
 
 use crate::{
     B32, B64, ExpandedSigningKeyBytes, MlDsaParams, MuBuilder, Seed, Signature, VerifyingKey,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, negate},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, decompose},
     crypto::H,
     hint::Hint,
     ntt::{Ntt, NttInverse},
@@ -397,7 +397,7 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
         for kappa in signing_nonces::<P>() {
             let y = expand_mask::<P::L, P::Gamma1>(&rhopp, kappa);
             let w = (&self.A_hat * &y.ntt()).ntt_inverse();
-            let w1 = w.high_bits::<P::TwoGamma2>();
+            let (w1, w0) = decompose::<P::K, P::TwoGamma2>(&w);
 
             let w1_tilde = P::encode_w1(&w1);
             let c_tilde = H::default()
@@ -407,8 +407,8 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let c = sample_in_ball(&c_tilde, P::TAU);
             let c_hat = c.ntt();
 
-            let steps::Response { z, cs2, r0 } =
-                steps::response::<P>(&y, &w, &c_hat, &self.s1_hat, &self.s2_hat);
+            let steps::Response { z, r0 } =
+                steps::response::<P>(&y, &w0, &c_hat, &self.s1_hat, &self.s2_hat);
 
             if z.infinity_norm() >= P::GAMMA1_MINUS_BETA
                 || r0.infinity_norm() >= P::GAMMA2_MINUS_BETA
@@ -416,9 +416,8 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
                 continue;
             }
 
-            let (ct0, w_cs2_ct0) = steps::hint_polynomials::<P>(&w, &cs2, &c_hat, &self.t0_hat);
-            let minus_ct0 = negate(&ct0);
-            let h = Hint::<P>::new(&minus_ct0, &w_cs2_ct0);
+            let (ct0, r0_ct0) = steps::hint_polynomials::<P>(&r0, &c_hat, &self.t0_hat);
+            let h = Hint::<P>::from_low_bits(&r0_ct0, &w1);
 
             if ct0.infinity_norm() >= P::Gamma2::U32 || h.hamming_weight() > P::Omega::USIZE {
                 continue;

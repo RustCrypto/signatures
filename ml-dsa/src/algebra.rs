@@ -1,6 +1,8 @@
 use crate::ntt::dot_minus;
 use core::ops::Mul;
-use ctutils::{CtEq, CtGt, CtLt, CtSelect};
+#[cfg(test)]
+use ctutils::CtEq;
+use ctutils::{CtGt, CtLt, CtSelect};
 use hybrid_array::{
     Array, ArraySize,
     typenum::{Shleft, U1, U13, Unsigned},
@@ -223,15 +225,6 @@ pub(crate) fn sub<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
     out
 }
 
-/// Returns `-a` per coefficient.
-pub(crate) fn negate<K: ArraySize>(a: &Vector<K>) -> Vector<K> {
-    let mut out = Vector::<K>::default();
-    for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
-        *out = sub_from(0, a);
-    }
-    out
-}
-
 /// Returns `c - a` per coefficient, for `c < q`.
 pub(crate) fn sub_from(c: u32, a: &Polynomial) -> Polynomial {
     Polynomial::new(montgomery::sub(&[Elem::new(c); 256].into(), &a.0))
@@ -248,10 +241,26 @@ pub(crate) fn shift_left_13<K: ArraySize>(a: &Vector<K>) -> Vector<K> {
     out
 }
 
+/// Returns Algorithm 36 `Decompose` per coefficient, as the high and the low bits.
+pub(crate) fn decompose<K: ArraySize, TwoGamma2: Unsigned>(
+    r: &Vector<K>,
+) -> (Vector<K>, Vector<K>) {
+    let mut r1 = Vector::<K>::default();
+    let mut r0 = Vector::<K>::default();
+    for ((r1, r0), r) in r1.0.iter_mut().zip(r0.0.iter_mut()).zip(r.0.iter()) {
+        let (high, low) = decompose_array::<TwoGamma2>(r.0.as_ref());
+        r1.0 = high.map(Elem::new).into();
+        r0.0 = low.map(Elem::new).into();
+    }
+    (r1, r0)
+}
+
+#[cfg(test)]
 pub(crate) trait Decompose {
     fn decompose<TwoGamma2: Unsigned>(self) -> (Elem, Elem);
 }
 
+#[cfg(test)]
 impl Decompose for Elem {
     // Algorithm 36 Decompose
     //
@@ -281,7 +290,9 @@ pub(crate) trait AlgebraExt: Sized {
     fn mod_plus_minus<M: Unsigned>(&self) -> Self;
     fn infinity_norm(&self) -> Int;
     fn power2round(&self) -> (Self, Self);
+    #[cfg(test)]
     fn high_bits<TwoGamma2: Unsigned>(&self) -> Self;
+    #[cfg(test)]
     fn low_bits<TwoGamma2: Unsigned>(&self) -> Self;
 }
 
@@ -327,11 +338,13 @@ impl AlgebraExt for Elem {
     }
 
     // Algorithm 37 HighBits
+    #[cfg(test)]
     fn high_bits<TwoGamma2: Unsigned>(&self) -> Self {
         self.decompose::<TwoGamma2>().0
     }
 
     // Algorithm 38 LowBits
+    #[cfg(test)]
     fn low_bits<TwoGamma2: Unsigned>(&self) -> Self {
         self.decompose::<TwoGamma2>().1
     }
@@ -356,11 +369,13 @@ impl AlgebraExt for Polynomial {
         )
     }
 
+    #[cfg(test)]
     fn high_bits<TwoGamma2: Unsigned>(&self) -> Self {
         let r1 = high_bits_array::<TwoGamma2>(self.0.as_ref());
         Self(Array::from_fn(|i| Elem::new(r1[i])))
     }
 
+    #[cfg(test)]
     fn low_bits<TwoGamma2: Unsigned>(&self) -> Self {
         let (_, r0) = decompose_array::<TwoGamma2>(self.0.as_ref());
         Self(Array::from_fn(|i| Elem::new(r0[i])))
@@ -387,6 +402,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
         (r1, r0)
     }
 
+    #[cfg(test)]
     fn high_bits<TwoGamma2: Unsigned>(&self) -> Self {
         Self(
             self.0
@@ -396,6 +412,7 @@ impl<K: ArraySize> AlgebraExt for Vector<K> {
         )
     }
 
+    #[cfg(test)]
     fn low_bits<TwoGamma2: Unsigned>(&self) -> Self {
         Self(
             self.0
@@ -714,9 +731,6 @@ pub(crate) mod test {
                 let expected = Polynomial::new(a.0.iter().map(|x| Elem::new(c) - *x).collect());
                 assert_eq!(sub_from(c, &a), expected, "c = {c}");
             }
-
-            let a = Vector::<U1>::new(Array::from([a]));
-            assert_eq!(negate(&a), -&a);
         }
     }
 

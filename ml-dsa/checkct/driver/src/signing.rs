@@ -1,7 +1,7 @@
 //! Signing-stage probes. No intermediate value is declassified.
 use crate::{
     B64, MlDsaParams,
-    algebra::{AlgebraExt, NttPolynomial, NttVector, Vector, negate},
+    algebra::{AlgebraExt, NttPolynomial, NttVector, Vector},
     driver::secret_poly,
     param::MaskSamplingSize,
     params::Params,
@@ -69,7 +69,7 @@ fn commitment<P: MlDsaParams>() {
 }
 
 fn response<P: MlDsaParams>() {
-    let signing_steps::Response { z, cs2, r0 } = signing_steps::response::<P>(
+    let signing_steps::Response { z, r0 } = signing_steps::response::<P>(
         &secret_vector(),
         &secret_vector(),
         &NttPolynomial::new(secret_poly().0),
@@ -77,21 +77,20 @@ fn response<P: MlDsaParams>() {
         &secret_ntt_vector(),
     );
     // Check both complete norm computations, stopping before rejection branches.
-    black_box((z.infinity_norm(), r0.infinity_norm(), z, cs2));
+    black_box((z.infinity_norm(), r0.infinity_norm(), z, r0));
 }
 
 fn hint_polynomials<P: MlDsaParams>() {
     let (ct0, r) = signing_steps::hint_polynomials::<P>(
         &secret_vector(),
-        &secret_vector(),
         &NttPolynomial::new(secret_poly().0),
         &secret_ntt_vector(),
     );
-    black_box((ct0.infinity_norm(), negate(&ct0), r));
+    black_box((ct0.infinity_norm(), r));
 }
 
 fn hint<P: MlDsaParams>() {
-    let h = crate::hint::Hint::<P>::new(&secret_vector(), &secret_vector());
+    let h = crate::hint::Hint::<P>::from_low_bits(&secret_vector(), &secret_vector());
     // Use fresh secret inputs at this boundary to keep Thumb-2 solver queries
     // tractable. No input is declassified or constrained to an accepted attempt.
     black_box((h.hamming_weight(), h));

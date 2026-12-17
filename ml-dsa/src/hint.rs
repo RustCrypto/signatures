@@ -1,7 +1,7 @@
 #[cfg(test)]
-use crate::algebra::{AlgebraExt, Decompose};
+use crate::algebra::{AlgebraExt, Decompose, high_bits_array};
 use crate::{
-    algebra::{BaseField, Elem, Polynomial, Vector, decompose_array, high_bits_array},
+    algebra::{BaseField, Elem, Polynomial, Vector, decompose_array},
     param::{EncodedHint, SignatureParams},
 };
 #[cfg(test)]
@@ -10,7 +10,9 @@ use hybrid_array::{
     Array,
     typenum::{U256, Unsigned},
 };
-use module_lattice::{Field, MaybeBox, Truncate, montgomery};
+#[cfg(test)]
+use module_lattice::montgomery;
+use module_lattice::{Field, MaybeBox, Truncate};
 
 /// Algorithm 39 `MakeHint`: computes hint bit indicating whether adding `z` to `r` alters the high
 /// bits of `r`. Test reference for [`Hint::new`].
@@ -49,8 +51,29 @@ fn use_hint<TwoGamma2: Unsigned>(h: bool, r: Elem) -> Elem {
     ))
 }
 
-/// Algorithm 39 `MakeHint` per coefficient. Out of line to keep its arrays off the signer's stack.
+/// Returns whether `w0 - cs2 + ct0` leaves `(-gamma2, gamma2]`, or equals `-gamma2` with a
+/// nonzero `w1`, per coefficient. Out of line to keep its arrays off the signer's stack.
 #[inline(never)]
+fn hint_from_low_bits<TwoGamma2: Unsigned>(low: &Polynomial, w1: &Polynomial) -> Array<bool, U256> {
+    let gamma2 = TwoGamma2::U32 >> 1;
+    let minus_gamma2 = BaseField::Q - gamma2;
+    // 1 where `low` stands for a value above `gamma2` or below `-gamma2`.
+    let mut outside: [u32; 256] = core::array::from_fn(|j| {
+        let x = low.0[j].0;
+        (gamma2.wrapping_sub(x) & x.wrapping_sub(minus_gamma2)) >> 31
+    });
+    // 1 where `low` is `-gamma2` and `w1` is not zero.
+    let mut edge: [u32; 256] = core::array::from_fn(|j| {
+        let is_edge = (low.0[j].0 ^ minus_gamma2).wrapping_sub(1);
+        (is_edge & w1.0[j].0.wrapping_neg()) >> 31
+    });
+    core::hint::black_box(&mut outside);
+    core::hint::black_box(&mut edge);
+    Array::from_fn(|j| outside[j] | edge[j] == 1)
+}
+
+/// Algorithm 39 `MakeHint` per coefficient. Test reference for [`hint_from_low_bits`].
+#[cfg(test)]
 fn make_hint_polynomial<TwoGamma2: Unsigned>(z: &Polynomial, r: &Polynomial) -> Array<bool, U256> {
     let r1 = high_bits_array::<TwoGamma2>(r.0.as_ref());
     let v1 = high_bits_array::<TwoGamma2>(montgomery::add(&r.0, &z.0).as_ref());
@@ -93,7 +116,19 @@ impl<P> Hint<P>
 where
     P: SignatureParams,
 {
-    /// Algorithm 39 `MakeHint` per coefficient.
+    /// Returns the hints of a signing attempt from `low = w0 - cs2 + ct0` and the high bits `w1`
+    /// of `w`.
+    ///
+    /// Equals `MakeHint(-ct0, w - cs2 + ct0)` where `w0 - cs2` is below `gamma2 - beta` and `ct0`
+    /// below `gamma2`, the two bounds signing checks.
+    pub(crate) fn from_low_bits(low: &Vector<P::K>, w1: &Vector<P::K>) -> Self {
+        Self(MaybeBox::new(Array::from_fn(|i| {
+            hint_from_low_bits::<P::TwoGamma2>(&low.0[i], &w1.0[i])
+        })))
+    }
+
+    /// Algorithm 39 `MakeHint` per coefficient. Test reference for [`Hint::from_low_bits`].
+    #[cfg(test)]
     pub(crate) fn new(z: &Vector<P::K>, r: &Vector<P::K>) -> Self {
         Self(MaybeBox::new(Array::from_fn(|i| {
             make_hint_polynomial::<P::TwoGamma2>(&z.0[i], &r.0[i])
@@ -513,6 +548,73 @@ mod test {
     fn use_hint_polynomial_matches_fips204_for_every_field_element_and_hint() {
         use_hint_polynomial_matches_fips204::<<MlDsa44 as ParameterSet>::TwoGamma2>();
         use_hint_polynomial_matches_fips204::<<MlDsa65 as ParameterSet>::TwoGamma2>();
+    }
+
+    fn consecutive(next: &mut u32) -> Polynomial {
+        Polynomial::new(Array::from_fn(|_| {
+            let x = (*next).min(BaseField::Q - 1);
+            *next += 1;
+            Elem::new(x)
+        }))
+    }
+
+    fn constant(x: i64) -> Polynomial {
+        let q = i64::from(BaseField::Q);
+        let x = Elem::new(u32::try_from(x.rem_euclid(q)).unwrap());
+        Polynomial::new(Array::from_fn(|_| x))
+    }
+
+    fn signing_from_low_bits_matches_fips204<P: SignatureParams>() {
+        use crate::algebra::{add, decompose, sub};
+        use hybrid_array::typenum::U1;
+
+        let vector = |p: Polynomial| Vector::<U1>::new(Array::from([p]));
+        let (beta, gamma2) = (i64::from(P::BETA), i64::from(P::Gamma2::U32));
+        let cs2_values = [-beta, -1, 0, 1, beta];
+        let ct0_values = [1 - gamma2, -beta, -1, 0, 1, beta, gamma2 - 1];
+
+        let mut next = 0;
+        while next < BaseField::Q {
+            let w = vector(consecutive(&mut next));
+            let (w1, w0) = decompose::<U1, P::TwoGamma2>(&w);
+            for cs2 in cs2_values {
+                let cs2 = vector(constant(cs2));
+                let r0 = sub(&w0, &cs2);
+                let w_cs2 = sub(&w, &cs2);
+                let expected_r0 = w_cs2.low_bits::<P::TwoGamma2>();
+
+                let mut is_accepted = [false; 256];
+                for (j, is_accepted) in is_accepted.iter_mut().enumerate() {
+                    let (r0, expected) = (r0.0[0].0[j], expected_r0.0[0].0[j]);
+                    *is_accepted = r0.infinity_norm() < P::GAMMA2_MINUS_BETA;
+                    assert_eq!(
+                        *is_accepted,
+                        expected.infinity_norm() < P::GAMMA2_MINUS_BETA,
+                        "w = {}",
+                        w.0[0].0[j].0
+                    );
+                    assert!(!*is_accepted || r0 == expected, "w = {}", w.0[0].0[j].0);
+                }
+
+                for ct0 in ct0_values {
+                    let ct0 = vector(constant(ct0));
+                    let low = add(&r0, &ct0);
+                    let hint = hint_from_low_bits::<P::TwoGamma2>(&low.0[0], &w1.0[0]);
+                    let (z, r) = (-&ct0, add(&w_cs2, &ct0));
+                    let expected = make_hint_polynomial::<P::TwoGamma2>(&z.0[0], &r.0[0]);
+                    for j in (0..256).filter(|j| is_accepted[*j]) {
+                        assert_eq!(hint[j], expected[j], "w = {}", w.0[0].0[j].0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signing_from_low_bits_matches_fips204_for_every_field_element() {
+        signing_from_low_bits_matches_fips204::<MlDsa44>();
+        signing_from_low_bits_matches_fips204::<MlDsa65>();
+        signing_from_low_bits_matches_fips204::<MlDsa87>();
     }
 
     fn make_hint_polynomial_matches_fips204<M: Unsigned>() {
