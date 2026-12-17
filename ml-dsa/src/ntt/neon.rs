@@ -88,10 +88,17 @@ const ZETAS: [Factor; 256] = {
 };
 
 /// `256^-1 mod q`, the final scaling of `NTT^-1`.
+#[cfg(test)]
 const INVERSE_256: Factor = Factor::new(8_347_681);
 
 /// `R mod q` for `R = 2^32`, the correction of a Montgomery reduction.
 const R: Factor = Factor::new(BaseField::MONTGOMERY.r_mod_q());
+
+/// `256^-1 * R mod q`, the final scaling of `NTT^-1` for an input of `s / R`.
+#[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
+#[allow(clippy::integer_division_remainder_used, reason = "constant")]
+const INVERSE_256_R: Factor =
+    Factor::new((8_347_681 * BaseField::MONTGOMERY.r_mod_q() as u64 % Q as u64) as u32);
 
 /// Factors of a layer shorter than a vector, for one pair of vectors each.
 struct Lanes {
@@ -319,17 +326,24 @@ fn ntt_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
 }
 
 /// Algorithm 42: `NTT^-1`.
+#[cfg(test)]
 #[allow(unsafe_code, reason = "NEON is part of the target")]
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     // SAFETY: this module is compiled only with NEON in the target features.
     unsafe { ntt_inverse_neon(input) }
 }
 
+#[cfg(test)]
 #[target_feature(enable = "neon")]
 fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    let mut v = load(input);
+    ntt_inverse_vectors(load(input), INVERSE_256)
+}
 
-    // Eight layers take canonical values to at most `256 (q - 1) < 2^31`.
+/// Apply Algorithm 42 to values in `(-q, q)`, with `scale` as the final scaling.
+#[inline]
+#[target_feature(enable = "neon")]
+fn ntt_inverse_vectors(mut v: Vectors, scale: Factor) -> Array<Elem, U256> {
+    // Eight layers take values in `(-q, q)` to at most `256 (q - 1) < 2^31` in magnitude.
     for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         for (pair, out) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let i = 4 * j + pair;
@@ -353,10 +367,7 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         ntt_inverse_layers(block, 8, j);
     }
 
-    let scale = (
-        vdupq_n_s32(INVERSE_256.plain),
-        vdupq_n_s32(INVERSE_256.twisted),
-    );
+    let scale = (vdupq_n_s32(scale.plain), vdupq_n_s32(scale.twisted));
     for offset in 0..8 {
         let mut x: [_; 8] = core::array::from_fn(|m| v[offset + 8 * m]);
         ntt_inverse_layers(&mut x, 1, 0);
@@ -389,6 +400,34 @@ fn montgomery_reduce(low: int64x2_t, high: int64x2_t) -> int32x4_t {
     vuzp2q_s32(vreinterpretq_s32_s64(low), vreinterpretq_s32_s64(high))
 }
 
+/// Accumulate `s = sum_j a[j] * b[j]` over a row of at most 256 terms, optionally subtract
+/// `c * d`, and reduce to `s / R mod q` in `(-q, q)` for R = 2^32.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dot_minus_montgomery(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> Vectors {
+    let mut v: Vectors = [vdupq_n_s32(0); 64];
+    for (i, v) in v.iter_mut().enumerate() {
+        let (mut low, mut high) = (vdupq_n_s64(0), vdupq_n_s64(0));
+        for (a, b) in a.iter().zip(b) {
+            let (a, b) = (coefficients(a, i), coefficients(b, i));
+            low = vmlal_s32(low, vget_low_s32(a), vget_low_s32(b));
+            high = vmlal_high_s32(high, a, b);
+        }
+        if let Some((c, d)) = minus {
+            let (c, d) = (coefficients(c, i), coefficients(d, i));
+            low = vmlsl_s32(low, vget_low_s32(c), vget_low_s32(d));
+            high = vmlsl_high_s32(high, c, d);
+        }
+
+        *v = montgomery_reduce(low, high);
+    }
+    v
+}
+
 /// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
 /// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
 #[allow(unsafe_code, reason = "NEON is part of the target")]
@@ -408,25 +447,25 @@ fn dot_minus_neon(
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
     let r = (vdupq_n_s32(R.plain), vdupq_n_s32(R.twisted));
-    let mut v: Vectors = [vdupq_n_s32(0); 64];
-    for (i, v) in v.iter_mut().enumerate() {
-        let (mut low, mut high) = (vdupq_n_s64(0), vdupq_n_s64(0));
-        for (a, b) in a.iter().zip(b) {
-            let (a, b) = (coefficients(a, i), coefficients(b, i));
-            low = vmlal_s32(low, vget_low_s32(a), vget_low_s32(b));
-            high = vmlal_high_s32(high, a, b);
-        }
-        if let Some((c, d)) = minus {
-            let (c, d) = (coefficients(c, i), coefficients(d, i));
-            low = vmlsl_s32(low, vget_low_s32(c), vget_low_s32(d));
-            high = vmlsl_high_s32(high, c, d);
-        }
-
+    let mut v = dot_minus_montgomery(a, b, minus);
+    for v in &mut v {
         // For R = 2^32, reducing the sum s gives s/R mod q. Multiplication
         // by R mod q restores s mod q.
-        *v = multiply(montgomery_reduce(low, high), r.0, r.1);
+        *v = multiply(*v, r.0, r.1);
     }
     NttPolynomial::new(store(v))
+}
+
+/// Apply Algorithm 42 to the row sum `s` of [`dot_minus`]. Its final scaling restores `s` from
+/// `s / R`.
+#[allow(unsafe_code, reason = "NEON is part of the target")]
+pub(super) fn dot_minus_ntt_inverse(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> Array<Elem, U256> {
+    // SAFETY: this module is compiled only with NEON in the target features.
+    unsafe { ntt_inverse_vectors(dot_minus_montgomery(a, b, minus), INVERSE_256_R) }
 }
 
 #[cfg(test)]
@@ -507,6 +546,37 @@ mod tests {
                     "a = {a}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn ntt_inverse_of_signed_values() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (2 * Q as u64 - 1)) as i32 - (Q - 1)
+        };
+        let extremes: [[i32; 256]; 3] = [
+            [Q - 1; 256],
+            [1 - Q; 256],
+            core::array::from_fn(|i| if i % 2 == 0 { Q - 1 } else { 1 - Q }),
+        ];
+        let inputs = extremes
+            .into_iter()
+            .chain((0..64).map(|_| core::array::from_fn(|_| random())));
+        for input in inputs {
+            let canonical = Array::from_fn(|i| Elem::new(input[i].rem_euclid(Q) as u32));
+            // SAFETY: this module is compiled only with NEON in the target features, and both
+            // types are 1024 bytes of plain data.
+            let inverse = unsafe {
+                ntt_inverse_vectors(
+                    core::mem::transmute::<[i32; 256], Vectors>(input),
+                    INVERSE_256,
+                )
+            };
+            assert_eq!(inverse, ntt_inverse(&canonical));
         }
     }
 
