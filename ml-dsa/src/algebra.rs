@@ -1,4 +1,7 @@
+#[cfg(test)]
 use crate::ntt::dot_minus;
+use crate::ntt::dot_minus_ntt_inverse;
+#[cfg(test)]
 use core::ops::Mul;
 #[cfg(test)]
 use ctutils::CtEq;
@@ -35,6 +38,7 @@ impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
     }
 }
 
+#[cfg(test)]
 impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
     type Output = NttVector<K>;
 
@@ -49,7 +53,18 @@ impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
 }
 
 impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
+    /// Compute `NTT^-1(self * v)`.
+    pub(crate) fn mul_ntt_inverse(&self, v: &NttVector<L>) -> Vector<K> {
+        Vector::new(
+            self.0
+                .iter()
+                .map(|row| dot_minus_ntt_inverse(&row.0, &v.0, None))
+                .collect(),
+        )
+    }
+
     /// Compute `self[i] * v - c * t`. AVX2 folds the subtraction into the row sum.
+    #[cfg(test)]
     pub(crate) fn mul_sub_row(
         &self,
         i: usize,
@@ -58,6 +73,17 @@ impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
         t: &NttPolynomial,
     ) -> NttPolynomial {
         dot_minus(&self.0[i].0, &v.0, Some((c, t)))
+    }
+
+    /// Compute `NTT^-1(self[i] * v - c * t)`.
+    pub(crate) fn mul_sub_row_ntt_inverse(
+        &self,
+        i: usize,
+        v: &NttVector<L>,
+        c: &NttPolynomial,
+        t: &NttPolynomial,
+    ) -> Polynomial {
+        dot_minus_ntt_inverse(&self.0[i].0, &v.0, Some((c, t)))
     }
 
     /// Compute `self * v - c * t` one row at a time.

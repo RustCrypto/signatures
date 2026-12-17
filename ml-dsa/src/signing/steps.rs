@@ -6,7 +6,7 @@
 use crate::{
     MlDsaParams,
     algebra::{NttPolynomial, NttVector, Vector, add_assign, sub_assign},
-    ntt::NttInverse,
+    ntt::mul_ntt_inverse,
 };
 
 /// Returns the response `z`, and replaces the low bits `w0` of `w` with `r0 = w0 - cs2`, the
@@ -22,9 +22,9 @@ pub(crate) fn response<P: MlDsaParams>(
     s1_hat: &NttVector<P::L>,
     s2_hat: &NttVector<P::K>,
 ) -> Vector<P::L> {
-    let mut z = (c_hat * s1_hat).ntt_inverse();
+    let mut z = mul_ntt_inverse(c_hat, s1_hat);
     add_assign(&mut z, y);
-    let cs2 = (c_hat * s2_hat).ntt_inverse();
+    let cs2 = mul_ntt_inverse(c_hat, s2_hat);
     sub_assign(w0, &cs2);
     z
 }
@@ -36,7 +36,7 @@ pub(crate) fn hint_polynomials<P: MlDsaParams>(
     c_hat: &NttPolynomial,
     t0_hat: &NttVector<P::K>,
 ) -> Vector<P::K> {
-    let ct0 = (c_hat * t0_hat).ntt_inverse();
+    let ct0 = mul_ntt_inverse(c_hat, t0_hat);
     add_assign(r0, &ct0);
     ct0
 }

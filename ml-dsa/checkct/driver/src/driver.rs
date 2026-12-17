@@ -1,16 +1,16 @@
 use crate::{
     algebra::{self, AlgebraExt, BaseField, Elem, NttPolynomial, Polynomial, Vector},
-    ntt::{Ntt, NttInverse},
+    ntt::{Ntt, dot_minus_ntt_inverse},
     param::SignatureParams,
     params::Params,
     rng::{PrivateRng, PublicRng},
 };
 use checkct_macros::checkct;
-use core::hint::black_box;
+use core::{hint::black_box, slice};
 use ctutils::{CtLt, CtSelect};
 use hybrid_array::{Array, typenum::U1};
 use ml_dsa::{MlDsa44, MlDsa65, MlDsaParams};
-use module_lattice::{Field, MultiplyNtt};
+use module_lattice::Field;
 
 // All canonical field elements are reachable. Use hardened selection rather
 // than a secret-dependent guard (which would itself fail the analysis).
@@ -51,14 +51,22 @@ probe!(
 );
 probe!(ntt, secret_poly().ntt());
 probe!(
-    ntt_inverse,
-    NttPolynomial::new(secret_poly().0).ntt_inverse()
+    row_sum_ntt_inverse,
+    dot_minus_ntt_inverse(
+        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
+        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
+        None,
+    )
 );
 probe!(
-    multiply_ntt,
-    BaseField::multiply_ntt(
-        &NttPolynomial::new(secret_poly().0),
-        &NttPolynomial::new(secret_poly().0),
+    row_sum_minus_ntt_inverse,
+    dot_minus_ntt_inverse(
+        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
+        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
+        Some((
+            &NttPolynomial::new(secret_poly().0),
+            &NttPolynomial::new(secret_poly().0),
+        )),
     )
 );
 
