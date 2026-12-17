@@ -550,7 +550,7 @@ mod tests {
         fn base_tree_index(&mut self, _: u64) {}
         fn parent(&self, height: u8, index: u32, node: &Node, sibling: &Node) -> (Node, u32) {
             self.parents_computed.set(self.parents_computed.get() + 1);
-            let (left, right) = if index.is_multiple_of(2) {
+            let (left, right) = if index & 1 == 0 {
                 (node, sibling)
             } else {
                 (sibling, node)
