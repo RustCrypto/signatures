@@ -1,7 +1,7 @@
 //! Signing-stage probes. No intermediate value is declassified.
 use crate::{
     B64, MlDsaParams,
-    algebra::{AlgebraExt, NttPolynomial, NttVector, Vector},
+    algebra::{AlgebraExt, NttPolynomial, NttVector, Vector, negate},
     driver::secret_poly,
     param::MaskSamplingSize,
     params::Params,
@@ -58,7 +58,7 @@ fn hint_polynomials<P: MlDsaParams>() {
         &NttPolynomial::new(secret_poly().0),
         &secret_ntt_vector(),
     );
-    black_box((ct0.infinity_norm(), -&ct0, r));
+    black_box((ct0.infinity_norm(), negate(&ct0), r));
 }
 
 fn hint<P: MlDsaParams>() {
