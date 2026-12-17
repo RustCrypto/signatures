@@ -28,7 +28,7 @@ rand_core = "0.10"
 rand_core_09 = { package = "rand_core", version = "0.9" }
 rand_core_06 = { package = "rand_core", version = "0.6" }
 
-# The source-included `ntt` module detects AVX2 at run time.
+# The source-included `ntt` and `sampling` modules detect AVX2 at run time.
 [target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
 cpufeatures = "0.3"
 

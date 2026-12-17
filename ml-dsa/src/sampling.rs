@@ -11,6 +11,13 @@ use zeroize::Zeroize;
 #[path = "sampling/parallel.rs"]
 mod parallel;
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[path = "sampling/avx2.rs"]
+mod avx2;
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+cpufeatures::new!(avx2_cpuid, "avx2", "popcnt");
+
 // Algorithm 13 BytesToBits
 fn bit_set(z: &[u8], i: usize) -> bool {
     let bit_index = i & 0x07;
@@ -18,16 +25,12 @@ fn bit_set(z: &[u8], i: usize) -> bool {
     z[byte_index] & (1 << bit_index) != 0
 }
 
-// Algorithm 14 CoeffFromThreeBytes
-fn coeff_from_three_bytes(b: [u8; 3]) -> Option<Elem> {
-    let b0: Int = b[0].into();
-    let b1: Int = b[1].into();
-    let b2: Int = b[2].into();
-
-    let b2p = if b2 > 127 { b2 - 128 } else { b2 };
-
-    let z = (b2p << 16) + (b1 << 8) + b0;
-    (z < BaseField::Q).then_some(Elem::new(z))
+// Algorithm 14 CoeffFromThreeBytes, as the coefficient and whether it is accepted.
+//
+// The coefficient of a rejected candidate is unspecified.
+fn coeff_from_three_bytes(b: [u8; 3]) -> (Elem, bool) {
+    let z = Int::from_le_bytes([b[0], b[1], b[2], 0]) & 0x7f_ffff;
+    (Elem::new(z), z < BaseField::Q)
 }
 
 // Algorithm 15 CoeffFromHalfByte, as the coefficient and whether `b` is accepted.
@@ -78,16 +81,32 @@ pub(crate) fn sample_in_ball(rho: &[u8], tau: usize) -> Polynomial {
 
 /// Appends the coefficients `bytes` encode to `coeffs[n..]`, and returns the new count
 /// (Algorithm 30, steps 5 to 11).
+///
+/// May write rejected candidates into `coeffs[n..]` at or past the returned count.
 fn rej_ntt_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
-    for chunk in bytes.as_chunks::<3>().0 {
-        if n == coeffs.len() {
-            break;
-        }
-        if let Some(x) = coeff_from_three_bytes(*chunk) {
-            coeffs[n] = x;
-            n += 1;
-        }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let bytes = if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 and POPCNT support was detected above.
+        let (new_n, consumed) = unsafe { avx2::rej_ntt_coeffs(coeffs, n, bytes) };
+        n = new_n;
+        &bytes[consumed..]
+    } else {
+        bytes
+    };
+
+    // Each remaining candidate is stored and the count advances only if it is below `q`, so
+    // the loop has no branch on a candidate (nearly all are accepted).
+    let mut chunks = bytes.as_chunks::<3>().0.iter();
+    while n < coeffs.len() {
+        let Some(&chunk) = chunks.next() else {
+            return n;
+        };
+        let (z, is_accepted) = coeff_from_three_bytes(chunk);
+        coeffs[n] = z;
+        n += usize::from(is_accepted);
     }
+
     n
 }
 
@@ -331,6 +350,63 @@ mod test {
             }
         }
         n
+    }
+
+    fn rej_ntt_coeffs_reference(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
+        for &[b0, b1, b2] in bytes.as_chunks::<3>().0 {
+            if n == 256 {
+                break;
+            }
+            let z = Int::from_le_bytes([b0, b1, b2, 0]) & 0x7f_ffff;
+            if z < BaseField::Q {
+                coeffs[n] = Elem::new(z);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn rej_ntt_coeffs_from_every_count() {
+        let mut random = [0u8; 840];
+        G::default().absorb(&[1]).squeeze(&mut random);
+        let mut rejected_heavy = random;
+        for chunk in rejected_heavy.as_chunks_mut::<3>().0.iter_mut().step_by(2) {
+            chunk[2] |= 0x7f;
+            chunk[1] |= 0xe0;
+        }
+        let all_rejected = [0xffu8; 840];
+        let all_accepted = [0x00u8; 840];
+
+        for bytes in [
+            &random[..],
+            &rejected_heavy[..],
+            &all_rejected[..],
+            &all_accepted[..],
+            &random[..168],
+            &random[..3],
+        ] {
+            for start in 0..=256 {
+                let mut expected = [Elem::new(0); 256];
+                let expected_n = rej_ntt_coeffs_reference(&mut expected, start, bytes);
+
+                let mut coeffs = [Elem::new(0); 256];
+                let n = rej_ntt_coeffs(&mut coeffs, start, bytes);
+
+                assert_eq!(n, expected_n, "len = {}, start = {start}", bytes.len());
+                assert_eq!(
+                    coeffs[start..n],
+                    expected[start..n],
+                    "len = {}, start = {start}",
+                    bytes.len()
+                );
+                assert!(
+                    coeffs[..start].iter().all(|x| x.0 == 0),
+                    "len = {}, start = {start}",
+                    bytes.len()
+                );
+            }
+        }
     }
 
     #[test]
