@@ -1,4 +1,4 @@
-use crate::{SkSeed, address, hypertree::HypertreeParams, util::base_2b};
+use crate::{SkSeed, address, hashes::HInput, hypertree::HypertreeParams, util::base_2b};
 use core::fmt::Debug;
 use hybrid_array::{Array, ArraySize};
 use typenum::Unsigned;
@@ -123,14 +123,12 @@ impl<P: ForsParams> ForsSignature<P> {
     }
 }
 
-/// Height of the FORS subtrees whose leaves and levels are each hashed as one batch.
-const BATCH_HEIGHT: u32 = 7;
+/// Limit parallel hashing to subtrees of height five. The two buffers hold
+/// 32 leaves and 16 parents, at most (32 + 16) * 32 = 1,536 bytes.
+const BATCH_HEIGHT: u32 = 5;
 
 /// Number of leaves in a subtree of height [`BATCH_HEIGHT`].
 const BATCH: usize = 1 << BATCH_HEIGHT;
-
-/// Largest `K` of any parameter set, i.e. the most trees climbed at once in `fors_pk_from_sig`.
-const MAX_K: usize = 35;
 
 fn index(i: usize) -> u32 {
     i.try_into().expect("FORS index is less than 2^32")
@@ -141,8 +139,10 @@ pub(crate) trait ForsParams: HypertreeParams {
     type A: ArraySize + Eq + Debug;
     type MD: ArraySize; // ceil(K*A/8)
 
-    /// `fors_node` for `z <= BATCH_HEIGHT`: the secret values, the leaves and then each level
-    /// of the subtree are hashed as one batch of independent calls.
+    /// Evaluate a small subtree of FIPS 205 Algorithm 15 (`fors_node`) one level at a time.
+    /// Each level consists of independent hashes that the backend can batch.
+    /// Keep the buffers in a separate frame from the recursive caller.
+    #[inline(never)]
     fn fors_subtree(
         &self,
         sk_seed: &SkSeed<Self::N>,
@@ -155,6 +155,8 @@ pub(crate) trait ForsParams: HypertreeParams {
         let mut nodes: [Array<u8, Self::N>; BATCH] = core::array::from_fn(|_| Array::default());
         let mut next: [Array<u8, Self::N>; BATCH / 2] = core::array::from_fn(|_| Array::default());
 
+        // Node i at height z covers 2^z consecutive leaves starting at i * 2^z.
+        // Derive their secret values, then hash them in place to get the leaves.
         let first = i << z;
         self.prf_sk_many(
             sk_seed,
@@ -170,14 +172,18 @@ pub(crate) trait ForsParams: HypertreeParams {
             &mut nodes[..leaves],
         );
 
+        // Each parent consumes two adjacent children. At height `level`, the
+        // subtree spans 2^(z - level) nodes starting at i * 2^(z - level).
         for level in 1..=z {
             let count = leaves >> level;
             let first = i << (z - level);
             adrs.tree_height.set(level);
             self.h_many(
                 &adrs,
-                |adrs, node| adrs.tree_index.set(first + index(node)),
-                &nodes[..2 * count],
+                |adrs, node| {
+                    adrs.tree_index.set(first + index(node));
+                    HInput::Pair(&nodes[2 * node], &nodes[2 * node + 1])
+                },
                 &mut next[..count],
             );
             nodes[..count].clone_from_slice(&next[..count]);
@@ -196,6 +202,22 @@ pub(crate) trait ForsParams: HypertreeParams {
         self.prf_sk(sk_seed, &adrs)
     }
 
+    /// Compute a single leaf of FIPS 205 Algorithm 15. Keep the hash state
+    /// out of the stack frame allocated at each level of recursion.
+    #[inline(never)]
+    fn fors_leaf(
+        &self,
+        sk_seed: &SkSeed<Self::N>,
+        i: u32,
+        adrs: &address::ForsTree,
+    ) -> Array<u8, Self::N> {
+        let sk = self.fors_sk_gen(sk_seed, adrs, i);
+        let mut adrs = adrs.clone();
+        adrs.tree_height.set(0);
+        adrs.tree_index.set(i);
+        self.f(&adrs, &sk)
+    }
+
     fn fors_node(
         &self,
         sk_seed: &SkSeed<Self::N>,
@@ -205,12 +227,17 @@ pub(crate) trait ForsParams: HypertreeParams {
     ) -> Array<u8, Self::N> {
         debug_assert!(z <= Self::A::U32);
         debug_assert!(i < (Self::K::U32 << (Self::A::U32 - z)));
-        let mut adrs = adrs.clone(); // TODO: do we really need clone or should we take mut ref?
-        if z <= BATCH_HEIGHT {
-            self.fors_subtree(sk_seed, i, z, &adrs)
+
+        // Only parallel backends benefit from buffering a level of nodes.
+        // Scalar backends use the recursive algorithm down to a single leaf.
+        if z == 0 {
+            self.fors_leaf(sk_seed, i, adrs)
+        } else if z <= BATCH_HEIGHT && self.batch_fors_subtrees() {
+            self.fors_subtree(sk_seed, i, z, adrs)
         } else {
-            let lnode = self.fors_node(sk_seed, 2 * i, z - 1, &adrs);
-            let rnode = self.fors_node(sk_seed, 2 * i + 1, z - 1, &adrs);
+            let lnode = self.fors_node(sk_seed, 2 * i, z - 1, adrs);
+            let rnode = self.fors_node(sk_seed, 2 * i + 1, z - 1, adrs);
+            let mut adrs = adrs.clone();
             adrs.tree_height.set(z);
             adrs.tree_index.set(i);
             self.h(&adrs, &lnode, &rnode)
@@ -259,30 +286,22 @@ pub(crate) trait ForsParams: HypertreeParams {
             &mut roots,
         );
 
-        debug_assert!(Self::K::USIZE <= MAX_K);
-        let mut pairs: [Array<u8, Self::N>; 2 * MAX_K] = core::array::from_fn(|_| Array::default());
+        // FIPS 205 Algorithm 17. At height j, bit j of the leaf index tells
+        // which child we have. Borrow its sibling from the authentication path
+        // and replace each current node with its parent in the same slot.
         for j in 0..Self::A::U32 {
-            for (tree, pair) in pairs
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .take(Self::K::USIZE)
-                .enumerate()
-            {
-                let auth = &sig.0[tree].auth[j as usize];
-                if (indices[tree] >> j) & 1 == 0 {
-                    pair[0].clone_from(&roots[tree]);
-                    pair[1].clone_from(auth);
-                } else {
-                    pair[0].clone_from(auth);
-                    pair[1].clone_from(&roots[tree]);
-                }
-            }
             adrs.tree_height.set(j + 1);
             self.h_many(
                 &adrs,
-                |adrs, tree| adrs.tree_index.set(leaf(tree) >> (j + 1)),
-                &pairs[..2 * Self::K::USIZE],
+                |adrs, tree| {
+                    adrs.tree_index.set(leaf(tree) >> (j + 1));
+                    let auth = &sig.0[tree].auth[j as usize];
+                    if (indices[tree] >> j) & 1 == 0 {
+                        HInput::RightSibling(auth)
+                    } else {
+                        HInput::LeftSibling(auth)
+                    }
+                },
                 &mut roots,
             );
         }
