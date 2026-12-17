@@ -5,7 +5,7 @@ use hybrid_array::{
 };
 use module_lattice::{ArraySize, Encode, EncodingSize, Truncate, VectorEncodingSize};
 
-use crate::algebra::{Elem, Polynomial, Vector};
+use crate::algebra::{Elem, Polynomial, Vector, sub_from};
 
 /// A pair of integers that describes a range
 pub trait RangeEncodingSize {
@@ -54,15 +54,14 @@ where
         let a = Elem::new(RangeMin::<A, B>::U32);
         let b = Elem::new(RangeMax::<A, B>::U32);
 
-        let to_encode = Self::new(
-            self.0
-                .iter()
-                .map(|w| {
-                    assert!(w.0 <= b.0 || w.0 >= (-a).0);
-                    b - *w
-                })
-                .collect(),
-        );
+        // A coefficient is out of range if it is above `b` and below `-a`, where both
+        // differences are negative.
+        let lower = (-a).0;
+        let out_of_range = self.0.iter().fold(0, |acc, w| {
+            acc | (b.0.wrapping_sub(w.0) & w.0.wrapping_sub(lower))
+        });
+        assert!(out_of_range >> 31 == 0);
+        let to_encode = sub_from(b.0, self);
         Encode::<RangeEncodingBits<A, B>>::encode(&to_encode)
     }
 
@@ -107,14 +106,15 @@ where
             return decoded;
         }
 
-        let mut decoded: Self = Encode::<RangeEncodingBits<A, B>>::decode(enc);
+        let decoded: Self = Encode::<RangeEncodingBits<A, B>>::decode(enc);
 
-        for z in &mut decoded.0 {
-            assert!(z.0 <= (a + b).0);
-            *z = b - *z;
-        }
-
-        decoded
+        let bound = (a + b).0;
+        let out_of_range = decoded
+            .0
+            .iter()
+            .fold(0, |acc, z| acc | bound.wrapping_sub(z.0));
+        assert!(out_of_range >> 31 == 0);
+        sub_from(b.0, &decoded)
     }
 }
 
@@ -304,6 +304,40 @@ pub(crate) mod tests {
     fn unpack_z_matches_the_generic_decoder() {
         unpack_z_test::<Diff<Shleft<U1, U17>, U1>, Shleft<U1, U17>>();
         unpack_z_test::<Diff<Shleft<U1, U19>, U1>, Shleft<U1, U19>>();
+    }
+
+    fn polynomial_with(x: u32) -> Polynomial {
+        Polynomial::new(Array::from_fn(|i| Elem::new(if i == 200 { x } else { 0 })))
+    }
+
+    #[test]
+    fn bit_pack_accepts_the_ends_of_the_range() {
+        for x in [2, BaseField::Q - 2] {
+            let p = polynomial_with(x);
+            let packed = BitPack::<U2, U2>::pack(&p);
+            let unpacked: Polynomial = BitPack::<U2, U2>::unpack(&packed);
+            assert_eq!(unpacked, p);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn bit_pack_rejects_a_coefficient_above_the_range() {
+        let _ = BitPack::<U2, U2>::pack(&polynomial_with(3));
+    }
+
+    #[test]
+    #[should_panic]
+    fn bit_pack_rejects_a_coefficient_below_the_range() {
+        let _ = BitPack::<U2, U2>::pack(&polynomial_with(BaseField::Q - 3));
+    }
+
+    #[test]
+    #[should_panic]
+    fn bit_unpack_rejects_an_encoding_above_the_range() {
+        let mut encoded = RangeEncodedPolynomial::<U2, U2>::default();
+        encoded[75] = 0b101;
+        let _: Polynomial = BitPack::<U2, U2>::unpack(&encoded);
     }
 
     #[test]
