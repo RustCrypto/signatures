@@ -1,6 +1,6 @@
 [package]
 name = "hbss"
-version = "0.0.0"
+version = "0.0.1"
 description = "Pure Rust building blocks for hash-based signature schemes"
 authors = ["RustCrypto Developers"]
 license = "Apache-2.0 OR MIT"
