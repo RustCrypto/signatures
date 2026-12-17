@@ -101,9 +101,10 @@ where
                     // A checked conversion would branch on the value, which is secret for the
                     // signing mask.
                     let val: u32 = Truncate::truncate(val & mask);
-                    *out = b - Elem::new(val);
+                    *out = Elem::new(val);
                 }
             }
+            sub_from(b.0, &mut decoded);
             return decoded;
         }
 
