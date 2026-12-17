@@ -122,20 +122,24 @@ pub(crate) fn dot_minus(
     dot_minus_portable(a, b, minus)
 }
 
-/// Compute `NTT^-1` of [`dot_minus`]: FIPS 204 Algorithm 42 over the row sum. AVX2 and NEON
-/// leave the Montgomery factor of the sum to the scaling of `NTT^-1`.
+/// Compute `NTT^-1` of [`dot_minus`] into `out`: FIPS 204 Algorithm 42 over the row sum. AVX2
+/// and NEON leave the Montgomery factor of the sum to the scaling of `NTT^-1`.
 pub(crate) fn dot_minus_ntt_inverse(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
-) -> Polynomial {
+    out: &mut Polynomial,
+) {
     assert_row_bound(a, b);
 
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if avx2_cpuid::get() {
         #[allow(unsafe_code)]
         // SAFETY: AVX2 support was detected above.
-        return Polynomial::new(unsafe { avx2::dot_minus_ntt_inverse(a, b, minus) });
+        unsafe {
+            avx2::dot_minus_ntt_inverse(a, b, minus, &mut out.0);
+        }
+        return;
     }
 
     #[cfg(all(
@@ -143,26 +147,28 @@ pub(crate) fn dot_minus_ntt_inverse(
         target_endian = "little",
         target_feature = "neon"
     ))]
-    return Polynomial::new(neon::dot_minus_ntt_inverse(a, b, minus));
+    neon::dot_minus_ntt_inverse(a, b, minus, &mut out.0);
 
     #[cfg(not(all(
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
     )))]
-    Polynomial::new(montgomery::ntt_inverse(
-        &dot_minus_portable(a, b, minus).0,
-        &ZETAS,
-    ))
+    {
+        *out = Polynomial::new(montgomery::ntt_inverse(
+            &dot_minus_portable(a, b, minus).0,
+            &ZETAS,
+        ));
+    }
 }
 
 /// Compute `NTT^-1(c * v[i])` for each polynomial of `v`.
 pub(crate) fn mul_ntt_inverse<K: ArraySize>(c: &NttPolynomial, v: &NttVector<K>) -> Vector<K> {
-    Vector::new(
-        v.0.iter()
-            .map(|x| dot_minus_ntt_inverse(slice::from_ref(c), slice::from_ref(x), None))
-            .collect(),
-    )
+    let mut out = Vector::<K>::default();
+    for (out, x) in out.0.iter_mut().zip(v.0.iter()) {
+        dot_minus_ntt_inverse(slice::from_ref(c), slice::from_ref(x), None, out);
+    }
+    out
 }
 
 impl MontgomeryField for BaseField {
@@ -193,31 +199,43 @@ pub(crate) trait Ntt {
     fn ntt(&self) -> Self::Output;
 }
 
+/// Compute FIPS 204 Algorithm 41 of `f` into `out`.
+fn ntt_into(f: &Polynomial, out: &mut NttPolynomial) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        unsafe {
+            avx2::ntt(&f.0, &mut out.0);
+        }
+        return;
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    neon::ntt(&f.0, &mut out.0);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    {
+        *out = NttPolynomial::new(montgomery::ntt(&f.0, &ZETAS));
+    }
+}
+
 impl Ntt for Polynomial {
     type Output = NttPolynomial;
 
     // FIPS 204 Algorithm 41
     fn ntt(&self) -> Self::Output {
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        if avx2_cpuid::get() {
-            #[allow(unsafe_code)]
-            // SAFETY: AVX2 support was detected above.
-            return NttPolynomial::new(unsafe { avx2::ntt(&self.0) });
-        }
-
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        ))]
-        return NttPolynomial::new(neon::ntt(&self.0));
-
-        #[cfg(not(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )))]
-        NttPolynomial::new(montgomery::ntt(&self.0, &ZETAS))
+        let mut out = NttPolynomial::default();
+        ntt_into(self, &mut out);
+        out
     }
 }
 
@@ -225,7 +243,11 @@ impl<K: ArraySize> Ntt for Vector<K> {
     type Output = NttVector<K>;
 
     fn ntt(&self) -> Self::Output {
-        NttVector::new(self.0.iter().map(Polynomial::ntt).collect())
+        let mut out = NttVector::<K>::default();
+        for (out, f) in out.0.iter_mut().zip(self.0.iter()) {
+            ntt_into(f, out);
+        }
+        out
     }
 }
 
@@ -316,6 +338,16 @@ mod test {
         out
     }
 
+    fn row_sum_ntt_inverse(
+        a: &[NttPolynomial],
+        b: &[NttPolynomial],
+        minus: Option<(&NttPolynomial, &NttPolynomial)>,
+    ) -> Polynomial {
+        let mut out = Polynomial::new(Array::from_fn(|i| Elem::new(i as Int)));
+        dot_minus_ntt_inverse(a, b, minus, &mut out);
+        out
+    }
+
     // A polynomial with only a scalar component, to make simple test cases
     fn const_ntt(x: Int) -> NttPolynomial {
         let mut p = Polynomial::default();
@@ -371,7 +403,7 @@ mod test {
                 for minus in [None, Some((&f[start + 7], &f[start + 8]))] {
                     assert_eq!(dot_minus(a, b, minus), dot_minus_portable(a, b, minus));
                     assert_eq!(
-                        dot_minus_ntt_inverse(a, b, minus),
+                        row_sum_ntt_inverse(a, b, minus),
                         dot_minus_portable(a, b, minus).ntt_inverse()
                     );
                 }
@@ -393,7 +425,7 @@ mod test {
             assert_eq!(dot(&row, &row, minus), splat(255));
             assert_eq!(dot(&[], &[], minus), row[0]);
         }
-        let dot = dot_minus_ntt_inverse;
+        let dot = row_sum_ntt_inverse;
         assert_eq!(dot(&row, &row, None), splat(256).ntt_inverse());
         assert_eq!(dot(&row, &row, minus), splat(255).ntt_inverse());
         assert_eq!(dot(&[], &[], minus), row[0].ntt_inverse());
@@ -448,7 +480,7 @@ mod test {
     #[should_panic(expected = "too many terms")]
     fn dot_minus_ntt_inverse_rejects_one_term_past_limit() {
         let row = alloc::vec![NttPolynomial::default(); 257];
-        let _ = dot_minus_ntt_inverse(&row, &row, None);
+        let _ = row_sum_ntt_inverse(&row, &row, None);
     }
 
     #[test]
@@ -524,10 +556,9 @@ mod test {
         assert_eq!(a.mul_ntt_inverse(&v), (&a * &v).ntt_inverse());
         assert_eq!(mul_ntt_inverse(&c, &t), (&c * &t).ntt_inverse());
         for i in 0..3 {
-            assert_eq!(
-                a.mul_sub_row_ntt_inverse(i, &v, &c, &t.0[i]),
-                a.mul_sub_row(i, &v, &c, &t.0[i]).ntt_inverse()
-            );
+            let mut row = Polynomial::new(Array::from_fn(|j| Elem::new(j as Int)));
+            a.mul_sub_row_ntt_inverse(i, &v, &c, &t.0[i], &mut row);
+            assert_eq!(row, a.mul_sub_row(i, &v, &c, &t.0[i]).ntt_inverse());
         }
     }
 }
