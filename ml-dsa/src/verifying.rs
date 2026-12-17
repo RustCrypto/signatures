@@ -10,7 +10,6 @@ use crate::{
     sampling::{expand_a, sample_in_ball},
 };
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
-use hybrid_array::Array;
 use module_lattice::MaybeBox;
 use shake::Shake256;
 use signature::{DigestVerifier, Error, MultipartVerifier};
@@ -120,14 +119,16 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let z_hat = sigma.z.ntt();
         let c_hat = c.ntt();
         // Reconstruct one polynomial at a time to avoid temporary K-vectors.
-        let mut w1p = Vector::new(Array::from_fn(|i| {
+        let mut w1p = Vector::<P::K>::default();
+        for (i, w1p) in w1p.0.iter_mut().enumerate() {
             self.precomputed_values.A_hat.mul_sub_row_ntt_inverse(
                 i,
                 &z_hat,
                 &c_hat,
                 &self.precomputed_values.t1_2d_hat.0[i],
-            )
-        }));
+                w1p,
+            );
+        }
         sigma.h.use_hint(&mut w1p);
 
         let w1p_tilde = P::encode_w1(&w1p);

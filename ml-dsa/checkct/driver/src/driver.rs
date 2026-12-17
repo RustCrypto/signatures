@@ -50,25 +50,25 @@ probe!(
     )
 );
 probe!(ntt, secret_poly().ntt());
-probe!(
-    row_sum_ntt_inverse,
-    dot_minus_ntt_inverse(
-        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
-        slice::from_ref(&NttPolynomial::new(secret_poly().0)),
-        None,
-    )
-);
+probe!(row_sum_ntt_inverse, row_sum_inverse(None));
 probe!(
     row_sum_minus_ntt_inverse,
+    row_sum_inverse(Some((
+        &NttPolynomial::new(secret_poly().0),
+        &NttPolynomial::new(secret_poly().0),
+    )))
+);
+
+fn row_sum_inverse(minus: Option<(&NttPolynomial, &NttPolynomial)>) -> Polynomial {
+    let mut out = Polynomial::default();
     dot_minus_ntt_inverse(
         slice::from_ref(&NttPolynomial::new(secret_poly().0)),
         slice::from_ref(&NttPolynomial::new(secret_poly().0)),
-        Some((
-            &NttPolynomial::new(secret_poly().0),
-            &NttPolynomial::new(secret_poly().0),
-        )),
-    )
-);
+        minus,
+        &mut out,
+    );
+    out
+}
 
 fn decompose<P: MlDsaParams>() -> (Vector<U1>, Vector<U1>) {
     let mut r1 = Vector::<U1>::default();
