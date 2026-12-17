@@ -32,11 +32,29 @@ cpufeatures::new!(avx2_cpuid, "avx2");
 #[path = "ntt/neon.rs"]
 mod neon;
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(
+    target_pointer_width = "64",
+    any(
+        test,
+        not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))
+    )
+))]
 #[path = "ntt/wide.rs"]
 mod wide;
 
 /// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`, with pointwise products.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 fn dot_minus_portable(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
@@ -66,22 +84,36 @@ pub(crate) fn dot_minus(
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
+    assert_eq!(a.len(), b.len(), "operands must have the same length");
+
+    // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
+    // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
+    // n(q - 1) < 2^31, so both extremes fit the AVX2 and NEON bound
+    // |sum| < 2^31 q.
+    assert!(
+        a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
+        "too many terms"
+    );
+
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if avx2_cpuid::get() {
-        assert_eq!(a.len(), b.len(), "operands must have the same length");
-
-        // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
-        // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
-        // n(q - 1) < 2^31, so both extremes fit the AVX2 bound |sum| < 2^31 q.
-        assert!(
-            a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
-            "too many terms"
-        );
-
         #[allow(unsafe_code)]
         // SAFETY: AVX2 support was detected above.
         return unsafe { avx2::dot_minus(a, b, minus) };
     }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::dot_minus(a, b, minus);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     dot_minus_portable(a, b, minus)
 }
 
