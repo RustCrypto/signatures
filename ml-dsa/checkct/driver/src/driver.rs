@@ -63,5 +63,8 @@ probe!(
 );
 
 fn decompose<P: MlDsaParams>() -> (Vector<U1>, Vector<U1>) {
-    algebra::decompose::<U1, P::TwoGamma2>(&Vector::new(Array::from([secret_poly()])))
+    let mut r1 = Vector::<U1>::default();
+    let mut r = Vector::new(Array::from([secret_poly()]));
+    algebra::decompose::<U1, P::TwoGamma2>(&mut r1, &mut r);
+    (r1, r)
 }

@@ -196,8 +196,10 @@ fn norm_reaches_array(x: &[Elem; 256], bound: u32) -> u32 {
     // A coefficient in `[bound, q - bound]` stands for such a value, and there both
     // differences are negative.
     let upper = BaseField::Q - bound + 1;
-    let mut reached: [u32; 256] =
-        core::array::from_fn(|i| (bound - 1).wrapping_sub(x[i].0) & x[i].0.wrapping_sub(upper));
+    let mut reached = [0u32; 256];
+    for (reached, x) in reached.iter_mut().zip(x) {
+        *reached = (bound - 1).wrapping_sub(x.0) & x.0.wrapping_sub(upper);
+    }
     core::hint::black_box(&mut reached);
     reached.iter().fold(0, |any, x| any | x)
 }
@@ -231,52 +233,93 @@ fn power2round_array(x: &[Elem; 256]) -> ([u32; 256], [u32; 256]) {
     (r1, r0)
 }
 
-/// Returns `a + b` per coefficient.
-pub(crate) fn add<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
-    let mut out = Vector::<K>::default();
-    for ((out, a), b) in out.0.iter_mut().zip(a.0.iter()).zip(b.0.iter()) {
-        out.0 = montgomery::add(&a.0, &b.0);
+/// Adds `q` to each coefficient of `x` that stands for a negative value: `[-q, q)` to `[0, q)`.
+fn add_q_if_negative(x: &mut [Elem; 256]) {
+    let mut negative = [0u32; 256];
+    for (negative, x) in negative.iter_mut().zip(x.iter()) {
+        *negative = (x.0.cast_signed() >> 31).cast_unsigned();
     }
-    out
-}
-
-/// Returns `a - b` per coefficient.
-pub(crate) fn sub<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
-    let mut out = Vector::<K>::default();
-    for ((out, a), b) in out.0.iter_mut().zip(a.0.iter()).zip(b.0.iter()) {
-        out.0 = montgomery::sub(&a.0, &b.0);
+    core::hint::black_box(&mut negative);
+    for (x, negative) in x.iter_mut().zip(&negative) {
+        *x = Elem::new(x.0.wrapping_add(negative & BaseField::Q));
     }
-    out
 }
 
-/// Returns `c - a` per coefficient, for `c < q`.
-pub(crate) fn sub_from(c: u32, a: &Polynomial) -> Polynomial {
-    Polynomial::new(montgomery::sub(&[Elem::new(c); 256].into(), &a.0))
+/// Adds `b` to `a` per coefficient.
+#[inline(never)]
+fn add_assign_coefficients(a: &mut [Elem; 256], b: &[Elem; 256]) {
+    // `a + b - q` is in `[-q, q)`. `a` holds it in two's complement until the last step.
+    for (a, b) in a.iter_mut().zip(b) {
+        *a = Elem::new((a.0 + b.0).wrapping_sub(BaseField::Q));
+    }
+    add_q_if_negative(a);
 }
 
-/// Returns `2^13 a` per coefficient, for coefficients below `2^10`.
-pub(crate) fn shift_left_13<K: ArraySize>(a: &Vector<K>) -> Vector<K> {
-    let mut out = Vector::<K>::default();
-    for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
-        for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
-            *out = Elem::new(a.0 << 13);
+/// Subtracts `b` from `a` per coefficient.
+#[inline(never)]
+fn sub_assign_coefficients(a: &mut [Elem; 256], b: &[Elem; 256]) {
+    for (a, b) in a.iter_mut().zip(b) {
+        *a = Elem::new(a.0.wrapping_sub(b.0));
+    }
+    add_q_if_negative(a);
+}
+
+/// Replaces `a` with `c - a` per coefficient, for `c < q`.
+#[inline(never)]
+fn sub_from_coefficients(c: u32, a: &mut [Elem; 256]) {
+    for a in a.iter_mut() {
+        *a = Elem::new(c.wrapping_sub(a.0));
+    }
+    add_q_if_negative(a);
+}
+
+/// Adds `b` to `a` per coefficient.
+pub(crate) fn add_assign<K: ArraySize>(a: &mut Vector<K>, b: &Vector<K>) {
+    for (a, b) in a.0.iter_mut().zip(b.0.iter()) {
+        add_assign_coefficients(a.0.as_mut(), b.0.as_ref());
+    }
+}
+
+/// Subtracts `b` from `a` per coefficient.
+pub(crate) fn sub_assign<K: ArraySize>(a: &mut Vector<K>, b: &Vector<K>) {
+    for (a, b) in a.0.iter_mut().zip(b.0.iter()) {
+        sub_assign_coefficients(a.0.as_mut(), b.0.as_ref());
+    }
+}
+
+/// Replaces `a` with `c - a` per coefficient, for `c < q`.
+pub(crate) fn sub_from(c: u32, a: &mut Polynomial) {
+    sub_from_coefficients(c, a.0.as_mut());
+}
+
+/// Replaces `a` with `2^13 a` per coefficient, for coefficients below `2^10`.
+pub(crate) fn shift_left_13<K: ArraySize>(a: &mut Vector<K>) {
+    for a in a.0.iter_mut() {
+        for a in a.0.iter_mut() {
+            *a = Elem::new(a.0 << 13);
         }
     }
-    out
 }
 
-/// Returns Algorithm 36 `Decompose` per coefficient, as the high and the low bits.
-pub(crate) fn decompose<K: ArraySize, TwoGamma2: Unsigned>(
-    r: &Vector<K>,
-) -> (Vector<K>, Vector<K>) {
-    let mut r1 = Vector::<K>::default();
-    let mut r0 = Vector::<K>::default();
-    for ((r1, r0), r) in r1.0.iter_mut().zip(r0.0.iter_mut()).zip(r.0.iter()) {
-        let (high, low) = decompose_array::<TwoGamma2>(r.0.as_ref());
-        r1.0 = high.map(Elem::new).into();
-        r0.0 = low.map(Elem::new).into();
+/// Replaces `r` with its low bits and writes its high bits to `r1`, per coefficient
+/// (Algorithm 36 `Decompose`).
+pub(crate) fn decompose<K: ArraySize, TwoGamma2: Unsigned>(r1: &mut Vector<K>, r: &mut Vector<K>) {
+    for (r1, r) in r1.0.iter_mut().zip(r.0.iter_mut()) {
+        decompose_coefficients::<TwoGamma2>(r1.0.as_mut(), r.0.as_mut());
     }
-    (r1, r0)
+}
+
+/// Replaces `r` with its low bits and writes its high bits to `r1`.
+#[inline(never)]
+fn decompose_coefficients<TwoGamma2: Unsigned>(r1: &mut [Elem; 256], r: &mut [Elem; 256]) {
+    let high = high_bits_array::<TwoGamma2>(r);
+    // `r - r1 * 2 * gamma2`, plus `q` when negative. Where `r1` wrapped to 0, `r0 = r` is
+    // already the canonical form of `r - q`.
+    for ((r, r1), high) in r.iter_mut().zip(r1.iter_mut()).zip(&high) {
+        *r = Elem::new(r.0.wrapping_sub(montgomery::wrapping_mul_u32(*high, TwoGamma2::U32)));
+        *r1 = Elem::new(*high);
+    }
+    add_q_if_negative(r);
 }
 
 #[cfg(test)]
@@ -625,6 +668,18 @@ pub(crate) mod test {
 
     const Q: i64 = 8_380_417;
 
+    pub(crate) fn add<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
+        let mut out = a.clone();
+        add_assign(&mut out, b);
+        out
+    }
+
+    pub(crate) fn sub<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
+        let mut out = a.clone();
+        sub_assign(&mut out, b);
+        out
+    }
+
     fn elem(x: i64) -> Elem {
         Elem::new(u32::try_from(x.rem_euclid(Q)).unwrap())
     }
@@ -794,7 +849,9 @@ pub(crate) mod test {
             }));
             for c in constants {
                 let expected = Polynomial::new(a.0.iter().map(|x| Elem::new(c) - *x).collect());
-                assert_eq!(sub_from(c, &a), expected, "c = {c}");
+                let mut actual = a.clone();
+                sub_from(c, &mut actual);
+                assert_eq!(actual, expected, "c = {c}");
             }
         }
     }
@@ -806,6 +863,8 @@ pub(crate) mod test {
         }));
         let v = Vector::<U1>::new(Array::from([a]));
         assert!(v.0.iter().flat_map(|p| p.0.iter()).any(|x| x.0 == 1023));
-        assert_eq!(shift_left_13(&v), Elem::new(1 << 13) * &v);
+        let mut shifted = v.clone();
+        shift_left_13(&mut shifted);
+        assert_eq!(shifted, Elem::new(1 << 13) * &v);
     }
 }

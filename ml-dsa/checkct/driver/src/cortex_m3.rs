@@ -24,18 +24,19 @@ struct Inputs<P: MlDsaParams> {
 fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
     let w = (&input.matrix * &input.y.ntt()).ntt_inverse();
     black_box(w.power2round());
-    let (w1, w0) = decompose::<P::K, P::TwoGamma2>(&w);
+    let mut w1 = Vector::<P::K>::default();
+    let mut r0 = w;
+    decompose::<P::K, P::TwoGamma2>(&mut w1, &mut r0);
 
     let c_hat = input.c.ntt();
-    let signing_steps::Response { z, r0 } =
-        signing_steps::response::<P>(&input.y, &w0, &c_hat, &input.s1_hat, &input.s2_hat);
-    let (ct0, r) = signing_steps::hint_polynomials::<P>(&r0, &c_hat, &input.t0_hat);
+    let z = signing_steps::response::<P>(&input.y, &mut r0, &c_hat, &input.s1_hat, &input.s2_hat);
     black_box((
         norm_reaches(&z, P::GAMMA1_MINUS_BETA),
         norm_reaches(&r0, P::GAMMA2_MINUS_BETA),
-        norm_reaches(&ct0, P::Gamma2::U32),
     ));
-    black_box(Hint::<P>::from_low_bits(&r, &w1));
+    let ct0 = signing_steps::hint_polynomials::<P>(&mut r0, &c_hat, &input.t0_hat);
+    black_box(norm_reaches(&ct0, P::Gamma2::U32));
+    black_box(Hint::<P>::from_low_bits(&r0, &w1));
 }
 
 #[unsafe(no_mangle)]
