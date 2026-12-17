@@ -344,8 +344,8 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         }
     }
 
-    for (j, block) in v.chunks_exact_mut(8).enumerate() {
-        let mut x: [_; 8] = core::array::from_fn(|m| block[m]);
+    for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut x = *block;
         ntt_layer::<2>(&mut x, 8, 2 * j);
         ntt_layer::<1>(&mut x, 16, 4 * j);
 
@@ -375,7 +375,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     let mut v = load(input);
 
     // Eight layers take canonical values to at most `256 (q - 1) < 2^31`.
-    for (j, block) in v.chunks_exact_mut(8).enumerate() {
+    for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut x = [_mm256_set1_epi32(0); 8];
         for pair in 0..4 {
             let i = 4 * j + pair;
@@ -396,7 +396,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
 
         ntt_inverse_layer::<1>(&mut x, 16, 4 * j);
         ntt_inverse_layer::<2>(&mut x, 8, 2 * j);
-        block.copy_from_slice(&x);
+        *block = x;
     }
 
     let scale = Factor::splat(INVERSE_256);

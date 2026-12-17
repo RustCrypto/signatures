@@ -68,8 +68,9 @@ impl<'a> PubSeed<'a> {
 
 /// Writes the SHA-256 output for chaining value `state` into `out[..32]`.
 fn sha256_state_to_bytes(out: &mut [u8], state: &[u32; 8]) {
-    for (chunk, word) in out[..32].chunks_exact_mut(4).zip(state.iter()) {
-        chunk.copy_from_slice(&word.to_be_bytes());
+    let (chunks, _) = out[..32].as_chunks_mut::<4>();
+    for (chunk, word) in chunks.iter_mut().zip(state) {
+        *chunk = word.to_be_bytes();
     }
 }
 
