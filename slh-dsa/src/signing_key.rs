@@ -9,7 +9,7 @@ use ::signature::{
 };
 use ctutils::{Choice, CtEq};
 use hybrid_array::{Array, ArraySize};
-use typenum::{U, U16, U24, U32, Unsigned};
+use typenum::{Prod, Quot, U, U2, U3, U16, U24, U32, Unsigned};
 
 #[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -124,16 +124,46 @@ pub trait SigningKeyLen: VerifyingKeyLen {
     type SkLen: ArraySize;
 }
 
+/// The length of a signing key [`Seed`] in bytes for a given parameter set: `3 * n`, where `n`
+/// is half the length of the verifying key `PK.seed || PK.root`.
+pub type SeedLen<P> = Prod<Quot<<P as VerifyingKeyLen>::VkLen, U2>, U3>;
+
+/// SLH-DSA seeds are the concatenation `SK.seed || SK.prf || PK.seed`, from which a
+/// [`SigningKey`] can be deterministically generated.
+///
+/// They are private keys, and must be kept secret. Each component is `n` bytes long, so seeds
+/// are 48, 72 or 96 bytes depending on the security level of the parameter set.
+pub type Seed<P> = Array<u8, SeedLen<P>>;
+
 impl<P: ParameterSet> SigningKey<P> {
     /// Create a new `SigningKey` from a cryptographic random number generator
     pub fn new<R: CryptoRng + ?Sized>(rng: &mut R) -> Self {
         let sk_seed = SkSeed::new(rng);
         let sk_prf = SkPrf::new(rng);
         let pk_seed = PkSeed::new(rng);
-        Self::from_seed(sk_seed, sk_prf, pk_seed)
+        Self::from_seed_parts(sk_seed, sk_prf, pk_seed)
     }
 
-    fn from_seed(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
+    /// Deterministically generate a signing key from the specified [`Seed`].
+    ///
+    /// This method reflects the `slh_keygen_internal` algorithm from FIPS 205 (Algorithm 18),
+    /// where `seed` is the concatenation `SK.seed || SK.prf || PK.seed`.
+    ///
+    /// The seed must be generated using a cryptographically secure source of randomness: the
+    /// security of the resulting key depends entirely on it. To generate a random key, use
+    /// [`SigningKey::new`].
+    #[must_use]
+    pub fn from_seed(seed: &Seed<P>) -> Self {
+        let (sk_seed, rest) = seed.split_at(P::N::USIZE);
+        let (sk_prf, pk_seed) = rest.split_at(P::N::USIZE);
+        Self::from_seed_parts(
+            SkSeed::from(sk_seed),
+            SkPrf::from(sk_prf),
+            PkSeed::from(pk_seed),
+        )
+    }
+
+    fn from_seed_parts(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
         let mut adrs = WotsHash::default();
         adrs.layer_adrs.set(P::D::U32 - 1);
         let xmss = P::new_from_pk_seed(&pk_seed);
@@ -156,7 +186,7 @@ impl<P: ParameterSet> SigningKey<P> {
         let sk_seed = SkSeed::from(sk_seed);
         let sk_prf = SkPrf::from(sk_prf);
         let pk_seed = PkSeed::from(pk_seed);
-        Self::from_seed(sk_seed, sk_prf, pk_seed)
+        Self::from_seed_parts(sk_seed, sk_prf, pk_seed)
     }
 
     #[doc(hidden)]
@@ -381,7 +411,8 @@ impl<M> SigningKeyLen for Shake<U32, M> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ParameterSet, SigningKey, util::macros::test_parameter_sets};
+    use crate::{ParameterSet, Seed, SeedLen, SigningKey, util::macros::test_parameter_sets};
+    use typenum::Unsigned;
 
     fn test_serialize_deserialize<P: ParameterSet>() {
         let mut rng = rand::rng();
@@ -402,6 +433,16 @@ mod tests {
     }
     #[cfg(feature = "alloc")]
     test_parameter_sets!(test_serialize_deserialize_vec);
+
+    fn test_from_seed_matches_new<P: ParameterSet>() {
+        let mut rng = rand::rng();
+        let sk = SigningKey::<P>::new(&mut rng);
+        let bytes = sk.to_bytes();
+        // A serialized signing key is its seed followed by `PK.root`
+        let seed = Seed::<P>::try_from(&bytes[..SeedLen::<P>::USIZE]).unwrap();
+        assert_eq!(sk, SigningKey::<P>::from_seed(&seed));
+    }
+    test_parameter_sets!(test_from_seed_matches_new);
 
     #[test]
     fn test_deserialize_fail_on_incorrect_length() {
