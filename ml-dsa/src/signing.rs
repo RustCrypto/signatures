@@ -4,7 +4,7 @@
 
 use crate::{
     B32, B64, ExpandedSigningKeyBytes, MlDsaParams, MuBuilder, Seed, Signature, VerifyingKey,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, decompose},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, decompose, norm_reaches},
     crypto::H,
     hint::Hint,
     ntt::{Ntt, NttInverse},
@@ -410,16 +410,14 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let steps::Response { z, r0 } =
                 steps::response::<P>(&y, &w0, &c_hat, &self.s1_hat, &self.s2_hat);
 
-            if z.infinity_norm() >= P::GAMMA1_MINUS_BETA
-                || r0.infinity_norm() >= P::GAMMA2_MINUS_BETA
-            {
+            if norm_reaches(&z, P::GAMMA1_MINUS_BETA) || norm_reaches(&r0, P::GAMMA2_MINUS_BETA) {
                 continue;
             }
 
             let (ct0, r0_ct0) = steps::hint_polynomials::<P>(&r0, &c_hat, &self.t0_hat);
             let h = Hint::<P>::from_low_bits(&r0_ct0, &w1);
 
-            if ct0.infinity_norm() >= P::Gamma2::U32 || h.hamming_weight() > P::Omega::USIZE {
+            if norm_reaches(&ct0, P::Gamma2::U32) || h.hamming_weight() > P::Omega::USIZE {
                 continue;
             }
 
