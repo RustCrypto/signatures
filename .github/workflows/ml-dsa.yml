@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: Ledger-Donjon/cargo-checkct@4c573118238c7b05295f23aa80bb04e766886a5e
+      - uses: RustCrypto/cargo-checkct@89822f0fe0faaa8c529493c9271912a5ad563d20
         with:
           directory: ml-dsa
           timeout: 120

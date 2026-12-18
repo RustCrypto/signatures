@@ -43,7 +43,27 @@ fn mask_unpack<P: MlDsaParams>() {
 fn commitment<P: MlDsaParams>() {
     use crate::ntt::{Ntt, NttInverse};
 
-    let a_hat = crate::sampling::expand_a::<P::K, P::L>(&[0x2a; 32]);
+    // TODO: Restore ExpandA here once BINSEC supports NEON TBL (binsec/binsec#74).
+    let a_hat = if cfg!(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )) {
+        use crate::algebra::{BaseField, Elem, NttMatrix};
+        use module_lattice::Field;
+
+        // A_hat is public and already in the NTT domain. Reducing each public
+        // word modulo q lets the probe cover every valid coefficient.
+        let coefficient = |_| Elem::new(PublicRng.next_u32() % BaseField::Q);
+        NttMatrix::<P::K, P::L>::from_fn(|_| {
+            NttVector::new(Array::from_fn(|_| {
+                NttPolynomial::new(Array::from_fn(coefficient))
+            }))
+        })
+    } else {
+        crate::sampling::expand_a::<P::K, P::L>(&[0x2a; 32])
+    };
+
     let y = secret_vector::<P::L>();
     black_box((&a_hat * &y.ntt()).ntt_inverse());
 }
