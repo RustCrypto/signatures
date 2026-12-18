@@ -39,6 +39,15 @@ fn mask_unpack<P: MlDsaParams>() {
     black_box(P::Gamma1::unpack(&bytes));
 }
 
+#[cfg(not(target_arch = "riscv32"))]
+fn commitment<P: MlDsaParams>() {
+    use crate::ntt::{Ntt, NttInverse};
+
+    let a_hat = crate::sampling::expand_a::<P::K, P::L>(&[0x2a; 32]);
+    let y = secret_vector::<P::L>();
+    black_box((&a_hat * &y.ntt()).ntt_inverse());
+}
+
 fn response<P: MlDsaParams>() {
     let signing_steps::Response { z, cs2, r0 } = signing_steps::response::<P>(
         &secret_vector(),
@@ -69,7 +78,14 @@ fn hint<P: MlDsaParams>() {
 }
 
 macro_rules! probes {
-    ($p:ty, $response:ident, $polynomials:ident, $hint:ident) => {
+    ($p:ty, $response:ident, $polynomials:ident, $hint:ident, $commitment:ident) => {
+        // On riscv32 the solver does not finish this probe within the CI limit of 120 seconds.
+        #[cfg(not(target_arch = "riscv32"))]
+        #[checkct]
+        pub fn $commitment() {
+            black_box(PublicRng.next_u32());
+            commitment::<Params<$p>>();
+        }
         #[checkct]
         pub fn $response() {
             black_box(PublicRng.next_u32());
@@ -92,21 +108,24 @@ probes!(
     MlDsa44,
     signing_response_44,
     signing_hint_polynomials_44,
-    signing_hint_44
+    signing_hint_44,
+    signing_commitment_44
 );
 
 probes!(
     MlDsa65,
     signing_response_65,
     signing_hint_polynomials_65,
-    signing_hint_65
+    signing_hint_65,
+    signing_commitment_65
 );
 
 probes!(
     MlDsa87,
     signing_response_87,
     signing_hint_polynomials_87,
-    signing_hint_87
+    signing_hint_87,
+    signing_commitment_87
 );
 
 // Gamma1 and its encoding size are shared by ML-DSA-65 and ML-DSA-87.
