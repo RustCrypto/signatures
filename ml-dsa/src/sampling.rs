@@ -18,6 +18,14 @@ mod avx2;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 cpufeatures::new!(avx2_cpuid, "avx2", "popcnt");
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+#[path = "sampling/neon.rs"]
+mod neon;
+
 // Algorithm 13 BytesToBits
 fn bit_set(z: &[u8], i: usize) -> bool {
     let bit_index = i & 0x07;
@@ -93,6 +101,17 @@ fn rej_ntt_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize
         &bytes[consumed..]
     } else {
         bytes
+    };
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    let bytes = {
+        let (new_n, consumed) = neon::rej_ntt_coeffs(coeffs, n, bytes);
+        n = new_n;
+        &bytes[consumed..]
     };
 
     // Each remaining candidate is stored and the count advances only if it is below `q`, so
@@ -424,15 +443,16 @@ mod test {
                 chunk.copy_from_slice(&(z | (1 << 23)).to_le_bytes()[..3]);
             }
 
-            // Both lengths encode the same ten candidates. Only 32 bytes permit an AVX2
-            // load, which consumes 24 bytes and leaves 1 and 2 for the scalar loop.
+            // 31 and 32 bytes encode the same ten candidates. Only 32 bytes permit an AVX2
+            // load, which consumes 24 bytes and leaves 1 and 2 for the scalar loop. Only 28
+            // of 27 and 28 bytes permit a second NEON load, which ends with the input.
             bytes[24] = 1;
             bytes[27] = 2;
             for start in 0..=256 {
-                let mut expected = [Elem::new(42); 256];
-                let expected_n = rej_ntt_coeffs_reference(&mut expected, start, &bytes);
+                for len in [27, 28, 31, 32] {
+                    let mut expected = [Elem::new(42); 256];
+                    let expected_n = rej_ntt_coeffs_reference(&mut expected, start, &bytes[..len]);
 
-                for len in [31, 32] {
                     let mut coeffs = [Elem::new(42); 256];
                     let n = rej_ntt_coeffs(&mut coeffs, start, &bytes[..len]);
                     assert_eq!(
