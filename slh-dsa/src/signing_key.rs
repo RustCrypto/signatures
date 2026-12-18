@@ -9,7 +9,7 @@ use ::signature::{
 };
 use ctutils::{Choice, CtEq};
 use hybrid_array::{Array, ArraySize};
-use typenum::{U, U16, U24, U32, Unsigned};
+use typenum::{Prod, Quot, U, U2, U3, U16, U24, U32, Unsigned};
 
 #[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -124,18 +124,16 @@ pub trait SigningKeyLen: VerifyingKeyLen {
     type SkLen: ArraySize;
 }
 
-/// A trait specifying the length of a signing key [`Seed`] for a given parameter set
-pub trait SigningKeySeedLen {
-    /// The length of the seed in bytes
-    type SeedLen: ArraySize;
-}
+/// The length of a signing key [`Seed`] in bytes for a given parameter set: `3 * n`, where `n`
+/// is half the length of the verifying key `PK.seed || PK.root`.
+pub type SeedLen<P> = Prod<Quot<<P as VerifyingKeyLen>::VkLen, U2>, U3>;
 
 /// SLH-DSA seeds are the concatenation `SK.seed || SK.prf || PK.seed`, from which a
 /// [`SigningKey`] can be deterministically generated.
 ///
 /// They are private keys, and must be kept secret. Each component is `n` bytes long, so seeds
 /// are 48, 72 or 96 bytes depending on the security level of the parameter set.
-pub type Seed<P> = Array<u8, <P as SigningKeySeedLen>::SeedLen>;
+pub type Seed<P> = Array<u8, SeedLen<P>>;
 
 impl<P: ParameterSet> SigningKey<P> {
     /// Create a new `SigningKey` from a cryptographic random number generator
@@ -407,30 +405,9 @@ impl<M> SigningKeyLen for Shake<U32, M> {
     type SkLen = U<{ 4 * 32 }>;
 }
 
-impl<M> SigningKeySeedLen for Sha2L1<U16, M> {
-    type SeedLen = U<{ 3 * 16 }>;
-}
-
-impl<M> SigningKeySeedLen for Sha2L35<U24, M> {
-    type SeedLen = U<{ 3 * 24 }>;
-}
-impl<M> SigningKeySeedLen for Sha2L35<U32, M> {
-    type SeedLen = U<{ 3 * 32 }>;
-}
-
-impl<M> SigningKeySeedLen for Shake<U16, M> {
-    type SeedLen = U<{ 3 * 16 }>;
-}
-impl<M> SigningKeySeedLen for Shake<U24, M> {
-    type SeedLen = U<{ 3 * 24 }>;
-}
-impl<M> SigningKeySeedLen for Shake<U32, M> {
-    type SeedLen = U<{ 3 * 32 }>;
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::{ParameterSet, Seed, SigningKey, util::macros::test_parameter_sets};
+    use crate::{ParameterSet, Seed, SeedLen, SigningKey, util::macros::test_parameter_sets};
     use typenum::Unsigned;
 
     fn test_serialize_deserialize<P: ParameterSet>() {
@@ -458,7 +435,7 @@ mod tests {
         let sk = SigningKey::<P>::new(&mut rng);
         let bytes = sk.to_bytes();
         // A serialized signing key is its seed followed by `PK.root`
-        let seed = Seed::<P>::try_from(&bytes[..P::SeedLen::USIZE]).unwrap();
+        let seed = Seed::<P>::try_from(&bytes[..SeedLen::<P>::USIZE]).unwrap();
         assert_eq!(sk, SigningKey::<P>::from_seed(&seed));
     }
     test_parameter_sets!(test_from_seed_matches_new);
