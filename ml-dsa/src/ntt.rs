@@ -32,12 +32,39 @@ cpufeatures::new!(avx2_cpuid, "avx2");
 #[path = "ntt/neon.rs"]
 mod neon;
 
+#[cfg(all(
+    target_pointer_width = "64",
+    any(
+        test,
+        not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))
+    )
+))]
+#[path = "ntt/wide.rs"]
+mod wide;
+
 /// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`, with pointwise products.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 fn dot_minus_portable(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
+    #[cfg(target_pointer_width = "64")]
+    if a.len() == b.len() && a.len() <= wide::TERMS {
+        return wide::dot_minus(a, b, minus);
+    }
+
     let sum = montgomery::pointwise_multiply_accumulate(a, b);
     match minus {
         Some((c, d)) => {
@@ -50,6 +77,20 @@ fn dot_minus_portable(
     }
 }
 
+/// Assert the row bound of [`dot_minus`].
+fn assert_row_bound(a: &[NttPolynomial], b: &[NttPolynomial]) {
+    assert_eq!(a.len(), b.len(), "operands must have the same length");
+
+    // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
+    // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
+    // n(q - 1) < 2^31, so both extremes fit the AVX2 and NEON bound
+    // |sum| < 2^31 q.
+    assert!(
+        a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
+        "too many terms"
+    );
+}
+
 /// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`: FIPS 204 Algorithm 45 over a
 /// row.
 pub(crate) fn dot_minus(
@@ -57,23 +98,77 @@ pub(crate) fn dot_minus(
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
+    assert_row_bound(a, b);
+
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if avx2_cpuid::get() {
-        assert_eq!(a.len(), b.len(), "operands must have the same length");
-
-        // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
-        // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
-        // n(q - 1) < 2^31, so both extremes fit the AVX2 bound |sum| < 2^31 q.
-        assert!(
-            a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
-            "too many terms"
-        );
-
         #[allow(unsafe_code)]
         // SAFETY: AVX2 support was detected above.
         return unsafe { avx2::dot_minus(a, b, minus) };
     }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::dot_minus(a, b, minus);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     dot_minus_portable(a, b, minus)
+}
+
+/// Compute `NTT^-1` of [`dot_minus`] into `out`: FIPS 204 Algorithm 42 over the row sum. AVX2
+/// and NEON leave the Montgomery factor of the sum to the scaling of `NTT^-1`.
+pub(crate) fn dot_minus_ntt_inverse(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+    out: &mut Polynomial,
+) {
+    assert_row_bound(a, b);
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        unsafe {
+            avx2::dot_minus_ntt_inverse(a, b, minus, &mut out.0);
+        }
+        return;
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    neon::dot_minus_ntt_inverse(a, b, minus, &mut out.0);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    {
+        *out = Polynomial::new(montgomery::ntt_inverse(
+            &dot_minus_portable(a, b, minus).0,
+            &ZETAS,
+        ));
+    }
+}
+
+/// Compute `NTT^-1(c * v[i])` for each polynomial of `v`.
+pub(crate) fn mul_ntt_inverse<K: ArraySize>(c: &NttPolynomial, v: &NttVector<K>) -> Vector<K> {
+    let mut out = Vector::<K>::default();
+    for (out, x) in out.0.iter_mut().zip(v.0.iter()) {
+        dot_minus_ntt_inverse(slice::from_ref(c), slice::from_ref(x), None, out);
+    }
+    out
 }
 
 impl MontgomeryField for BaseField {
@@ -104,31 +199,43 @@ pub(crate) trait Ntt {
     fn ntt(&self) -> Self::Output;
 }
 
+/// Compute FIPS 204 Algorithm 41 of `f` into `out`.
+fn ntt_into(f: &Polynomial, out: &mut NttPolynomial) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        unsafe {
+            avx2::ntt(&f.0, &mut out.0);
+        }
+        return;
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    neon::ntt(&f.0, &mut out.0);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    {
+        *out = NttPolynomial::new(montgomery::ntt(&f.0, &ZETAS));
+    }
+}
+
 impl Ntt for Polynomial {
     type Output = NttPolynomial;
 
     // FIPS 204 Algorithm 41
     fn ntt(&self) -> Self::Output {
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        if avx2_cpuid::get() {
-            #[allow(unsafe_code)]
-            // SAFETY: AVX2 support was detected above.
-            return NttPolynomial::new(unsafe { avx2::ntt(&self.0) });
-        }
-
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        ))]
-        return NttPolynomial::new(neon::ntt(&self.0));
-
-        #[cfg(not(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )))]
-        NttPolynomial::new(montgomery::ntt(&self.0, &ZETAS))
+        let mut out = NttPolynomial::default();
+        ntt_into(self, &mut out);
+        out
     }
 }
 
@@ -136,16 +243,22 @@ impl<K: ArraySize> Ntt for Vector<K> {
     type Output = NttVector<K>;
 
     fn ntt(&self) -> Self::Output {
-        NttVector::new(self.0.iter().map(Polynomial::ntt).collect())
+        let mut out = NttVector::<K>::default();
+        for (out, f) in out.0.iter_mut().zip(self.0.iter()) {
+            ntt_into(f, out);
+        }
+        out
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::module_name_repetitions)]
 pub(crate) trait NttInverse {
     type Output;
     fn ntt_inverse(&self) -> Self::Output;
 }
 
+#[cfg(test)]
 impl NttInverse for NttPolynomial {
     type Output = Polynomial;
 
@@ -174,6 +287,7 @@ impl NttInverse for NttPolynomial {
     }
 }
 
+#[cfg(test)]
 impl<K: ArraySize> NttInverse for NttVector<K> {
     type Output = Vector<K>;
 
@@ -221,6 +335,16 @@ mod test {
                 out.0[index] = out.0[index] + (sign * *x * *y);
             }
         }
+        out
+    }
+
+    fn row_sum_ntt_inverse(
+        a: &[NttPolynomial],
+        b: &[NttPolynomial],
+        minus: Option<(&NttPolynomial, &NttPolynomial)>,
+    ) -> Polynomial {
+        let mut out = Polynomial::new(Array::from_fn(|i| Elem::new(i as Int)));
+        dot_minus_ntt_inverse(a, b, minus, &mut out);
         out
     }
 
@@ -278,6 +402,10 @@ mod test {
                 let (a, b) = (&f[start..start + len], &f[start + 1..start + 1 + len]);
                 for minus in [None, Some((&f[start + 7], &f[start + 8]))] {
                     assert_eq!(dot_minus(a, b, minus), dot_minus_portable(a, b, minus));
+                    assert_eq!(
+                        row_sum_ntt_inverse(a, b, minus),
+                        dot_minus_portable(a, b, minus).ntt_inverse()
+                    );
                 }
             }
         }
@@ -297,6 +425,48 @@ mod test {
             assert_eq!(dot(&row, &row, minus), splat(255));
             assert_eq!(dot(&[], &[], minus), row[0]);
         }
+        let dot = row_sum_ntt_inverse;
+        assert_eq!(dot(&row, &row, None), splat(256).ntt_inverse());
+        assert_eq!(dot(&row, &row, minus), splat(255).ntt_inverse());
+        assert_eq!(dot(&[], &[], minus), row[0].ntt_inverse());
+    }
+
+    #[test]
+    fn dot_minus_portable_matches_pointwise_products() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Elem::new(u32::try_from(state >> 40).expect("24 bits") % BaseField::Q)
+        };
+        let splat = |x| NttPolynomial::new(Array([Elem::new(x); 256]));
+        let largest = splat(BaseField::Q - 1);
+        let f: [NttPolynomial; 20] = core::array::from_fn(|i| {
+            if i < 2 {
+                splat(0)
+            } else {
+                NttPolynomial::new(Array::from_fn(|_| random()))
+            }
+        });
+        let extremes: [NttPolynomial; 17] = core::array::from_fn(|_| largest.clone());
+        for len in 0..=17 {
+            let rows = [
+                (&extremes[..len], &extremes[..len]),
+                (&f[2..2 + len], &f[3..3 + len]),
+            ];
+            for (a, b) in rows {
+                let sum = montgomery::pointwise_multiply_accumulate(a, b);
+                assert_eq!(dot_minus_portable(a, b, None), sum);
+                for (c, d) in [(&largest, &largest), (&f[0], &largest), (&f[18], &f[19])] {
+                    let product = montgomery::pointwise_multiply_accumulate(
+                        slice::from_ref(c),
+                        slice::from_ref(d),
+                    );
+                    assert_eq!(dot_minus_portable(a, b, Some((c, d))), &sum - &product);
+                }
+            }
+        }
     }
 
     #[test]
@@ -304,6 +474,13 @@ mod test {
     fn dot_minus_rejects_one_term_past_limit() {
         let row = alloc::vec![NttPolynomial::default(); 257];
         let _ = dot_minus(&row, &row, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "too many terms")]
+    fn dot_minus_ntt_inverse_rejects_one_term_past_limit() {
+        let row = alloc::vec![NttPolynomial::default(); 257];
+        let _ = row_sum_ntt_inverse(&row, &row, None);
     }
 
     #[test]
@@ -362,5 +539,26 @@ mod test {
         let v_out: NttVector<U3> =
             NttVector::new(Array([const_ntt(5), const_ntt(11), const_ntt(17)]));
         assert_eq!(&a * &v_in, v_out);
+    }
+
+    #[test]
+    fn ntt_inverse_of_products() {
+        let rows = [
+            NttVector::new(Array([const_ntt(1), const_ntt(BaseField::Q - 1)])),
+            NttVector::new(Array([const_ntt(3), const_ntt(4)])),
+            NttVector::new(Array([const_ntt(5), const_ntt(6)])),
+        ];
+        let a: NttMatrix<U3, U2> = NttMatrix::from_fn(|i| rows[i].clone());
+        let v: NttVector<U2> = NttVector::new(Array([const_ntt(7), const_ntt(BaseField::Q - 2)]));
+        let c = const_ntt(BaseField::Q - 3);
+        let t: NttVector<U3> = NttVector::new(Array([const_ntt(9), const_ntt(10), const_ntt(11)]));
+
+        assert_eq!(a.mul_ntt_inverse(&v), (&a * &v).ntt_inverse());
+        assert_eq!(mul_ntt_inverse(&c, &t), (&c * &t).ntt_inverse());
+        for i in 0..3 {
+            let mut row = Polynomial::new(Array::from_fn(|j| Elem::new(j as Int)));
+            a.mul_sub_row_ntt_inverse(i, &v, &c, &t.0[i], &mut row);
+            assert_eq!(row, a.mul_sub_row(i, &v, &c, &t.0[i]).ntt_inverse());
+        }
     }
 }
