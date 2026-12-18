@@ -48,6 +48,7 @@ impl<K: ArraySize, L: ArraySize> Mul<&NttVector<L>> for &NttMatrix<K, L> {
 
 impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
     /// Compute `self[i] * v - c * t`. AVX2 folds the subtraction into the row sum.
+    #[cfg(any(feature = "alloc", test))]
     pub(crate) fn mul_sub_row(
         &self,
         i: usize,
