@@ -1,17 +1,23 @@
 //! ML-DSA signature verification.
 
+#[cfg(feature = "alloc")]
+use crate::sampling::expand_a;
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
-    algebra::{NttMatrix, NttVector, Vector, shift_left_13},
+    algebra::{NttMatrix, NttPolynomial, NttVector, Vector, shift_left_13},
     crypto::H,
     ntt::{Ntt, NttInverse},
     param::ParameterSet,
     param::VerifyingKeySize,
-    sampling::{expand_a, sample_in_ball},
+    sampling::sample_in_ball,
 };
+#[cfg(not(feature = "alloc"))]
+use crate::{ntt::dot_minus, sampling::expand_a_row};
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
 use hybrid_array::Array;
 use module_lattice::MaybeBox;
+#[cfg(not(feature = "alloc"))]
+use module_lattice::Truncate;
 use shake::Shake256;
 use signature::{DigestVerifier, Error, MultipartVerifier};
 
@@ -33,6 +39,10 @@ pub struct VerifyingKey<P: ParameterSet> {
 #[derive(Clone, Debug, PartialEq)]
 struct PrecomputedValues<P: ParameterSet> {
     /// Expanded public matrix in NTT domain.
+    ///
+    /// Only kept with `alloc`. Without it, verification expands one row at a time instead, which
+    /// is slower but needs far less stack.
+    #[cfg(feature = "alloc")]
     A_hat: NttMatrix<P::K, P::L>,
 
     /// `2ᵈ ⋅ t1` which can be reused in signature verification.
@@ -42,21 +52,23 @@ struct PrecomputedValues<P: ParameterSet> {
     tr: B64,
 }
 
-impl<P: MlDsaParams> PrecomputedValues<P> {
-    fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
-        let t1_2d_hat = shift_left_13(t1).ntt();
-
-        Self {
-            A_hat,
-            t1_2d_hat,
-            tr,
-        }
-    }
-}
-
 impl<P: MlDsaParams> VerifyingKey<P> {
-    pub(crate) fn new(rho: B32, t1: Vector<P::K>, A_hat: NttMatrix<P::K, P::L>, tr: B64) -> Self {
-        let precomputed_values = PrecomputedValues::new(&t1, tr, A_hat);
+    /// `A_hat` is reused if given and expanded from `rho` otherwise. It is only kept with `alloc`.
+    pub(crate) fn new(
+        rho: B32,
+        t1: Vector<P::K>,
+        A_hat: Option<&NttMatrix<P::K, P::L>>,
+        tr: B64,
+    ) -> Self {
+        #[cfg(not(feature = "alloc"))]
+        let _ = A_hat;
+
+        let precomputed_values = PrecomputedValues {
+            #[cfg(feature = "alloc")]
+            A_hat: A_hat.map_or_else(|| expand_a(&rho), Clone::clone),
+            t1_2d_hat: shift_left_13(&t1).ntt(),
+            tr,
+        };
 
         Self {
             rho,
@@ -65,10 +77,26 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         }
     }
 
-    #[inline]
-    fn new_expand_a(rho: B32, t1: Vector<P::K>, tr: B64) -> Self {
-        let A_hat = expand_a(&rho);
-        Self::new(rho, t1, A_hat, tr)
+    /// Compute row `i` of `A_hat * z_hat - c_hat * t1_2d_hat`.
+    fn mul_sub_row(
+        &self,
+        i: usize,
+        z_hat: &NttVector<P::L>,
+        c_hat: &NttPolynomial,
+    ) -> NttPolynomial {
+        let t1_2d_hat = &self.precomputed_values.t1_2d_hat.0[i];
+
+        #[cfg(feature = "alloc")]
+        return self
+            .precomputed_values
+            .A_hat
+            .mul_sub_row(i, z_hat, c_hat, t1_2d_hat);
+
+        #[cfg(not(feature = "alloc"))]
+        {
+            let A_hat_i = expand_a_row::<P::L>(&self.rho, Truncate::truncate(i));
+            dot_minus(&A_hat_i.0, &z_hat.0, Some((c_hat, t1_2d_hat)))
+        }
     }
 
     /// Returns `tr`, the hash of the encoded key.
@@ -119,10 +147,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let c_hat = c.ntt();
         // Reconstruct one polynomial at a time to avoid temporary K-vectors.
         let mut w1p = Vector::new(Array::from_fn(|i| {
-            self.precomputed_values
-                .A_hat
-                .mul_sub_row(i, &z_hat, &c_hat, &self.precomputed_values.t1_2d_hat.0[i])
-                .ntt_inverse()
+            self.mul_sub_row(i, &z_hat, &c_hat).ntt_inverse()
         }));
         sigma.h.use_hint(&mut w1p);
 
@@ -174,7 +199,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let (rho, t1_enc) = P::split_vk(enc);
         let t1 = P::decode_t1(t1_enc);
         let tr = H::default().absorb(enc).squeeze_new();
-        Self::new_expand_a(rho.clone(), t1, tr)
+        Self::new(rho.clone(), t1, None, tr)
     }
 }
 
