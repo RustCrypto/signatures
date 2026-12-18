@@ -8,7 +8,7 @@ use crate::{
     crypto::H,
     hint::Hint,
     ntt::{Ntt, NttInverse},
-    param::{SamplingSize, SpecQ},
+    param::SamplingSize,
     sampling::{expand_a, expand_mask, expand_s, sample_in_ball},
 };
 use common::{KeyExport, KeyInit, KeySizeUser, typenum::U32};
@@ -379,7 +379,7 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
                 continue;
             }
 
-            let z = MaybeBox::new(z.mod_plus_minus::<SpecQ>());
+            let z = MaybeBox::new(z);
             return Ok(Signature { c_tilde, z, h });
         }
 
