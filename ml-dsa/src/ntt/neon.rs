@@ -1,23 +1,29 @@
-//! Algorithms 41 and 42 with NEON intrinsics.
+//! FIPS 204 Algorithms 41, 42, and 45 with NEON intrinsics.
 //!
 //! Twiddle factors are plain residues, and a product with one takes three instructions
-//! (Becker, Hwang, Kannwischer, Yang and Yang, "Neon NTT", ePrint 2021/986).
+//! (Becker, Hwang, Kannwischer, Yang and Yang, "Neon NTT", ePrint 2021/986). Pointwise products
+//! accumulate in 64-bit lanes so the row sum can be reduced once per coefficient.
 
 #![allow(
     clippy::as_conversions,
     reason = "conversions between the signed and unsigned forms"
 )]
 
-use crate::algebra::{BaseField, Elem};
+use crate::algebra::{BaseField, Elem, NttPolynomial};
 use core::arch::aarch64::{
-    int32x4_t, vaddq_s32, vandq_s32, vdupq_n_s32, vld1q_s32, vmlsq_s32, vmulq_s32, vqrdmulhq_s32,
-    vreinterpretq_s32_s64, vreinterpretq_s64_s32, vrshrq_n_s32, vshrq_n_s32, vsubq_s32, vtrn1q_s32,
-    vtrn1q_s64, vtrn2q_s32, vtrn2q_s64, vuzp1q_s32, vuzp2q_s32, vzip1q_s32, vzip2q_s32,
+    int32x4_t, int64x2_t, vaddq_s32, vandq_s32, vdup_n_s32, vdupq_n_s32, vdupq_n_s64, vget_low_s32,
+    vld1q_s32, vmlal_high_s32, vmlal_s32, vmlsl_high_s32, vmlsl_s32, vmlsq_s32, vmulq_s32,
+    vqrdmulhq_s32, vreinterpretq_s32_s64, vreinterpretq_s64_s32, vrshrq_n_s32, vshrq_n_s32,
+    vsubq_s32, vtrn1q_s32, vtrn1q_s64, vtrn2q_s32, vtrn2q_s64, vuzp1q_s32, vuzp2q_s32, vzip1q_s32,
+    vzip2q_s32,
 };
 use hybrid_array::{Array, typenum::U256};
-use module_lattice::Field;
+use module_lattice::{Field, montgomery::MontgomeryField};
 
 const Q: i32 = BaseField::Q.cast_signed();
+
+/// `q^-1 mod 2^32`.
+const QINV: i32 = BaseField::MONTGOMERY.qinv();
 
 /// `base^exponent mod q`.
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
@@ -83,6 +89,9 @@ const ZETAS: [Factor; 256] = {
 
 /// `256^-1 mod q`, the final scaling of `NTT^-1`.
 const INVERSE_256: Factor = Factor::new(8_347_681);
+
+/// `R mod q` for `R = 2^32`, the correction of a Montgomery reduction.
+const R: Factor = Factor::new(BaseField::MONTGOMERY.r_mod_q());
 
 /// Factors of a layer shorter than a vector, for one pair of vectors each.
 struct Lanes {
@@ -359,6 +368,67 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     store(v)
 }
 
+/// Load coefficients `4 * i` to `4 * i + 3`.
+#[allow(clippy::cast_possible_wrap, reason = "the value is below q")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn coefficients(f: &NttPolynomial, i: usize) -> int32x4_t {
+    lanes(&core::array::from_fn(|j| f.0[4 * i + j].0 as i32))
+}
+
+/// Reduce four 64-bit values `a` with `|a| < 2^31 q`, as low and high lanes, to `a / R mod q` in
+/// `(-q, q)`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn montgomery_reduce(low: int64x2_t, high: int64x2_t) -> int32x4_t {
+    let low_halves = vuzp1q_s32(vreinterpretq_s32_s64(low), vreinterpretq_s32_s64(high));
+    // `a - t q` is a multiple of `R` below `2^32 q` in magnitude, since `|t q| <= 2^31 q`.
+    let t = vmulq_s32(low_halves, vdupq_n_s32(QINV));
+    let low = vmlsl_s32(low, vget_low_s32(t), vdup_n_s32(Q));
+    let high = vmlsl_high_s32(high, t, vdupq_n_s32(Q));
+    vuzp2q_s32(vreinterpretq_s32_s64(low), vreinterpretq_s32_s64(high))
+}
+
+/// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
+/// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
+#[allow(unsafe_code, reason = "NEON is part of the target")]
+pub(super) fn dot_minus(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    // SAFETY: this module is compiled only with NEON in the target features.
+    unsafe { dot_minus_neon(a, b, minus) }
+}
+
+#[target_feature(enable = "neon")]
+fn dot_minus_neon(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    let r = (vdupq_n_s32(R.plain), vdupq_n_s32(R.twisted));
+    let mut v: Vectors = [vdupq_n_s32(0); 64];
+    for (i, v) in v.iter_mut().enumerate() {
+        let (mut low, mut high) = (vdupq_n_s64(0), vdupq_n_s64(0));
+        for (a, b) in a.iter().zip(b) {
+            let (a, b) = (coefficients(a, i), coefficients(b, i));
+            low = vmlal_s32(low, vget_low_s32(a), vget_low_s32(b));
+            high = vmlal_high_s32(high, a, b);
+        }
+        if let Some((c, d)) = minus {
+            let (c, d) = (coefficients(c, i), coefficients(d, i));
+            low = vmlsl_s32(low, vget_low_s32(c), vget_low_s32(d));
+            high = vmlsl_high_s32(high, c, d);
+        }
+
+        // For R = 2^32, reducing the sum s gives s/R mod q. Multiplication
+        // by R mod q restores s mod q.
+        *v = multiply(montgomery_reduce(low, high), r.0, r.1);
+    }
+    NttPolynomial::new(store(v))
+}
+
 #[cfg(test)]
 #[allow(unsafe_code, reason = "tests")]
 #[allow(clippy::cast_possible_truncation, reason = "tests")]
@@ -409,6 +479,33 @@ mod tests {
             for factor in [*factor, factor.negated()] {
                 // SAFETY: this module is compiled only with NEON in the target features.
                 unsafe { check_multiply(spread.clone().chain(edges), factor) };
+            }
+        }
+    }
+
+    #[test]
+    fn montgomery_reduce_within_the_accumulator_bound() {
+        let largest = i64::from(Q - 1) * i64::from(Q - 1);
+        let bound = 256 * largest;
+        let spread = (-largest..=bound).step_by(2_147_483_629 * 1021);
+        let edges = [-largest, -1, 0, 1, largest, bound - 1, bound];
+        let mut inputs = spread.chain(edges).peekable();
+        while inputs.peek().is_some() {
+            let values: [i64; 4] = core::array::from_fn(|_| inputs.next().unwrap_or(0));
+            // SAFETY: this module is compiled only with NEON in the target features, and each
+            // pair of types is 16 bytes of plain data.
+            let reduced: [i32; 4] = unsafe {
+                let low = core::mem::transmute::<[i64; 2], int64x2_t>([values[0], values[1]]);
+                let high = core::mem::transmute::<[i64; 2], int64x2_t>([values[2], values[3]]);
+                core::mem::transmute(montgomery_reduce(low, high))
+            };
+            for (a, r) in values.iter().zip(reduced) {
+                assert!(r.abs() < Q, "a = {a}");
+                assert_eq!(
+                    (i64::from(r) << 32).rem_euclid(i64::from(Q)),
+                    a.rem_euclid(i64::from(Q)),
+                    "a = {a}"
+                );
             }
         }
     }

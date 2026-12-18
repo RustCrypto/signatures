@@ -32,12 +32,39 @@ cpufeatures::new!(avx2_cpuid, "avx2");
 #[path = "ntt/neon.rs"]
 mod neon;
 
+#[cfg(all(
+    target_pointer_width = "64",
+    any(
+        test,
+        not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))
+    )
+))]
+#[path = "ntt/wide.rs"]
+mod wide;
+
 /// `sum_j a[j] * b[j]`, less `c * d` for a `minus` of `(c, d)`, with pointwise products.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 fn dot_minus_portable(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
+    #[cfg(target_pointer_width = "64")]
+    if a.len() == b.len() && a.len() <= wide::TERMS {
+        return wide::dot_minus(a, b, minus);
+    }
+
     let sum = montgomery::pointwise_multiply_accumulate(a, b);
     match minus {
         Some((c, d)) => {
@@ -57,22 +84,36 @@ pub(crate) fn dot_minus(
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
+    assert_eq!(a.len(), b.len(), "operands must have the same length");
+
+    // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
+    // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
+    // n(q - 1) < 2^31, so both extremes fit the AVX2 and NEON bound
+    // |sum| < 2^31 q.
+    assert!(
+        a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
+        "too many terms"
+    );
+
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if avx2_cpuid::get() {
-        assert_eq!(a.len(), b.len(), "operands must have the same length");
-
-        // Each product lies in [0, (q - 1)^2]. Subtracting one gives a sum in
-        // [-(q - 1)^2, n(q - 1)^2] for n = a.len(). The portable limit ensures
-        // n(q - 1) < 2^31, so both extremes fit the AVX2 bound |sum| < 2^31 q.
-        assert!(
-            a.len() <= montgomery::pointwise_max_terms::<BaseField>(),
-            "too many terms"
-        );
-
         #[allow(unsafe_code)]
         // SAFETY: AVX2 support was detected above.
         return unsafe { avx2::dot_minus(a, b, minus) };
     }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::dot_minus(a, b, minus);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     dot_minus_portable(a, b, minus)
 }
 
@@ -296,6 +337,44 @@ mod test {
             assert_eq!(dot(&row, &row, None), splat(256));
             assert_eq!(dot(&row, &row, minus), splat(255));
             assert_eq!(dot(&[], &[], minus), row[0]);
+        }
+    }
+
+    #[test]
+    fn dot_minus_portable_matches_pointwise_products() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Elem::new(u32::try_from(state >> 40).expect("24 bits") % BaseField::Q)
+        };
+        let splat = |x| NttPolynomial::new(Array([Elem::new(x); 256]));
+        let largest = splat(BaseField::Q - 1);
+        let f: [NttPolynomial; 20] = core::array::from_fn(|i| {
+            if i < 2 {
+                splat(0)
+            } else {
+                NttPolynomial::new(Array::from_fn(|_| random()))
+            }
+        });
+        let extremes: [NttPolynomial; 17] = core::array::from_fn(|_| largest.clone());
+        for len in 0..=17 {
+            let rows = [
+                (&extremes[..len], &extremes[..len]),
+                (&f[2..2 + len], &f[3..3 + len]),
+            ];
+            for (a, b) in rows {
+                let sum = montgomery::pointwise_multiply_accumulate(a, b);
+                assert_eq!(dot_minus_portable(a, b, None), sum);
+                for (c, d) in [(&largest, &largest), (&f[0], &largest), (&f[18], &f[19])] {
+                    let product = montgomery::pointwise_multiply_accumulate(
+                        slice::from_ref(c),
+                        slice::from_ref(d),
+                    );
+                    assert_eq!(dot_minus_portable(a, b, Some((c, d))), &sum - &product);
+                }
+            }
         }
     }
 
