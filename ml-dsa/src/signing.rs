@@ -194,7 +194,8 @@ impl<P: MlDsaParams> signature::KeypairRef for SigningKey<P> {
 }
 
 /// The `Signer` implementation for `SigningKey` uses the optional deterministic variant of ML-DSA, and
-/// only supports signing with an empty context string.
+/// only supports signing with an empty context string. For the hedged variant, which is the
+/// default of FIPS 204, use `RandomizedSigner` (requires the `rand_core` feature).
 impl<P: MlDsaParams> Signer<Signature<P>> for SigningKey<P> {
     fn try_sign(&self, msg: &[u8]) -> Result<Signature<P>, Error> {
         self.try_multipart_sign(&[msg])
@@ -217,6 +218,50 @@ impl<P: MlDsaParams> DigestSigner<Shake256, Signature<P>> for SigningKey<P> {
         f: F,
     ) -> Result<Signature<P>, Error> {
         self.expanded_key.try_sign_digest(&f)
+    }
+}
+
+/// The `RandomizedSigner` implementation for `SigningKey` uses the hedged variant of ML-DSA (the
+/// default of FIPS 204), and only supports signing with an empty context string. If you would
+/// like to include a context string, use the [`ExpandedSigningKey::sign_randomized`] method on
+/// [`SigningKey::expanded_key`].
+#[cfg(feature = "rand_core")]
+impl<P: MlDsaParams> RandomizedSigner<Signature<P>> for SigningKey<P> {
+    fn try_sign_with_rng<R: TryCryptoRng + ?Sized>(
+        &self,
+        rng: &mut R,
+        msg: &[u8],
+    ) -> Result<Signature<P>, Error> {
+        self.expanded_key.try_sign_with_rng(rng, msg)
+    }
+}
+
+/// The `RandomizedMultipartSigner` implementation for `SigningKey` uses the hedged variant of
+/// ML-DSA, and only supports signing with an empty context string.
+#[cfg(feature = "rand_core")]
+impl<P: MlDsaParams> RandomizedMultipartSigner<Signature<P>> for SigningKey<P> {
+    fn try_multipart_sign_with_rng<R: TryCryptoRng + ?Sized>(
+        &self,
+        rng: &mut R,
+        msg: &[&[u8]],
+    ) -> Result<Signature<P>, Error> {
+        self.expanded_key.try_multipart_sign_with_rng(rng, msg)
+    }
+}
+
+/// The `RandomizedDigestSigner` implementation for `SigningKey` uses the hedged variant of ML-DSA
+/// with a pre-computed μ, and only supports signing with an empty context string.
+#[cfg(feature = "rand_core")]
+impl<P: MlDsaParams> RandomizedDigestSigner<Shake256, Signature<P>> for SigningKey<P> {
+    fn try_sign_digest_with_rng<
+        R: TryCryptoRng + ?Sized,
+        F: Fn(&mut Shake256) -> Result<(), Error>,
+    >(
+        &self,
+        rng: &mut R,
+        f: F,
+    ) -> Result<Signature<P>, Error> {
+        self.expanded_key.try_sign_digest_with_rng(rng, f)
     }
 }
 
