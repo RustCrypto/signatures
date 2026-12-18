@@ -1,23 +1,29 @@
-//! Algorithms 41 and 42 with NEON intrinsics.
+//! FIPS 204 Algorithms 41, 42, and 45 with NEON intrinsics.
 //!
 //! Twiddle factors are plain residues, and a product with one takes three instructions
-//! (Becker, Hwang, Kannwischer, Yang and Yang, "Neon NTT", ePrint 2021/986).
+//! (Becker, Hwang, Kannwischer, Yang and Yang, "Neon NTT", ePrint 2021/986). Pointwise products
+//! accumulate in 64-bit lanes so the row sum can be reduced once per coefficient.
 
 #![allow(
     clippy::as_conversions,
     reason = "conversions between the signed and unsigned forms"
 )]
 
-use crate::algebra::{BaseField, Elem};
+use crate::algebra::{BaseField, Elem, NttPolynomial};
 use core::arch::aarch64::{
-    int32x4_t, vaddq_s32, vandq_s32, vdupq_n_s32, vld1q_s32, vmlsq_s32, vmulq_s32, vqrdmulhq_s32,
-    vreinterpretq_s32_s64, vreinterpretq_s64_s32, vrshrq_n_s32, vshrq_n_s32, vsubq_s32, vtrn1q_s32,
-    vtrn1q_s64, vtrn2q_s32, vtrn2q_s64, vuzp1q_s32, vuzp2q_s32, vzip1q_s32, vzip2q_s32,
+    int32x4_t, int64x2_t, vaddq_s32, vandq_s32, vdup_n_s32, vdupq_n_s32, vdupq_n_s64, vget_low_s32,
+    vld1q_s32, vmlal_high_s32, vmlal_s32, vmlsl_high_s32, vmlsl_s32, vmlsq_s32, vmulq_s32,
+    vqrdmulhq_s32, vreinterpretq_s32_s64, vreinterpretq_s64_s32, vrshrq_n_s32, vshrq_n_s32,
+    vsubq_s32, vtrn1q_s32, vtrn1q_s64, vtrn2q_s32, vtrn2q_s64, vuzp1q_s32, vuzp2q_s32, vzip1q_s32,
+    vzip2q_s32,
 };
 use hybrid_array::{Array, typenum::U256};
-use module_lattice::Field;
+use module_lattice::{Field, montgomery::MontgomeryField};
 
 const Q: i32 = BaseField::Q.cast_signed();
+
+/// `q^-1 mod 2^32`.
+const QINV: i32 = BaseField::MONTGOMERY.qinv();
 
 /// `base^exponent mod q`.
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
@@ -82,7 +88,17 @@ const ZETAS: [Factor; 256] = {
 };
 
 /// `256^-1 mod q`, the final scaling of `NTT^-1`.
+#[cfg(test)]
 const INVERSE_256: Factor = Factor::new(8_347_681);
+
+/// `R mod q` for `R = 2^32`, the correction of a Montgomery reduction.
+const R: Factor = Factor::new(BaseField::MONTGOMERY.r_mod_q());
+
+/// `256^-1 * R mod q`, the final scaling of `NTT^-1` for an input of `s / R`.
+#[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
+#[allow(clippy::integer_division_remainder_used, reason = "constant")]
+const INVERSE_256_R: Factor =
+    Factor::new((8_347_681 * BaseField::MONTGOMERY.r_mod_q() as u64 % Q as u64) as u32);
 
 /// Factors of a layer shorter than a vector, for one pair of vectors each.
 struct Lanes {
@@ -133,19 +149,21 @@ fn load(input: &Array<Elem, U256>) -> Vectors {
     unsafe { core::mem::transmute(f) }
 }
 
-/// Maps `(-q, q)` to `[0, q)`.
+/// Maps `(-q, q)` to `[0, q)` and writes the values to `out`.
 #[allow(unsafe_code, reason = "reinterprets plain data")]
 #[allow(clippy::cast_sign_loss, reason = "the values are in [0, q)")]
 #[inline]
 #[target_feature(enable = "neon")]
-fn store(mut v: Vectors) -> Array<Elem, U256> {
+fn store(mut v: Vectors, out: &mut Array<Elem, U256>) {
     for x in &mut v {
         *x = vaddq_s32(*x, vandq_s32(vshrq_n_s32::<31>(*x), vdupq_n_s32(Q)));
     }
     // SAFETY: both types are 1024 bytes without padding, and every bit pattern is valid. On a
     // little-endian target the lanes of a vector are in memory order.
     let f: [i32; 256] = unsafe { core::mem::transmute(v) };
-    Array::from_fn(|i| Elem::new(f[i] as u32))
+    for (out, x) in out.iter_mut().zip(f) {
+        *out = Elem::new(x as u32);
+    }
 }
 
 #[allow(unsafe_code, reason = "loads from a reference")]
@@ -268,15 +286,15 @@ fn ntt_inverse_layers(x: &mut [int32x4_t; 8], blocks: usize, j: usize) {
 
 /// Algorithm 41: `NTT`.
 #[allow(unsafe_code, reason = "NEON is part of the target")]
-pub(super) fn ntt(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+pub(super) fn ntt(input: &Array<Elem, U256>, out: &mut Array<Elem, U256>) {
     // SAFETY: this module is compiled only with NEON in the target features.
-    unsafe { ntt_neon(input) }
+    unsafe { ntt_neon(input, out) }
 }
 
 // Each pass keeps eight vectors in registers for several layers, as the s2n-bignum routine
 // does, so every coefficient is loaded and stored twice.
 #[target_feature(enable = "neon")]
-fn ntt_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+fn ntt_neon(input: &Array<Elem, U256>, out: &mut Array<Elem, U256>) {
     let mut v = load(input);
 
     // Eight layers take canonical values to below `9q < 2^31`.
@@ -306,21 +324,31 @@ fn ntt_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         }
     }
 
-    store(v)
+    store(v, out);
 }
 
 /// Algorithm 42: `NTT^-1`.
+#[cfg(test)]
 #[allow(unsafe_code, reason = "NEON is part of the target")]
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     // SAFETY: this module is compiled only with NEON in the target features.
     unsafe { ntt_inverse_neon(input) }
 }
 
+#[cfg(test)]
 #[target_feature(enable = "neon")]
 fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    let mut v = load(input);
+    let mut out = Array::default();
+    ntt_inverse_vectors(load(input), INVERSE_256, &mut out);
+    out
+}
 
-    // Eight layers take canonical values to at most `256 (q - 1) < 2^31`.
+/// Apply Algorithm 42 to values in `(-q, q)`, with `scale` as the final scaling, and write the
+/// result to `out`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn ntt_inverse_vectors(mut v: Vectors, scale: Factor, out: &mut Array<Elem, U256>) {
+    // Eight layers take values in `(-q, q)` to at most `256 (q - 1) < 2^31` in magnitude.
     for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         for (pair, out) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let i = 4 * j + pair;
@@ -344,10 +372,7 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         ntt_inverse_layers(block, 8, j);
     }
 
-    let scale = (
-        vdupq_n_s32(INVERSE_256.plain),
-        vdupq_n_s32(INVERSE_256.twisted),
-    );
+    let scale = (vdupq_n_s32(scale.plain), vdupq_n_s32(scale.twisted));
     for offset in 0..8 {
         let mut x: [_; 8] = core::array::from_fn(|m| v[offset + 8 * m]);
         ntt_inverse_layers(&mut x, 1, 0);
@@ -356,7 +381,99 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         }
     }
 
-    store(v)
+    store(v, out);
+}
+
+/// Load coefficients `4 * i` to `4 * i + 3`.
+#[allow(clippy::cast_possible_wrap, reason = "the value is below q")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn coefficients(f: &NttPolynomial, i: usize) -> int32x4_t {
+    lanes(&core::array::from_fn(|j| f.0[4 * i + j].0 as i32))
+}
+
+/// Reduce four 64-bit values `a` with `|a| < 2^31 q`, as low and high lanes, to `a / R mod q` in
+/// `(-q, q)`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn montgomery_reduce(low: int64x2_t, high: int64x2_t) -> int32x4_t {
+    let low_halves = vuzp1q_s32(vreinterpretq_s32_s64(low), vreinterpretq_s32_s64(high));
+    // `a - t q` is a multiple of `R` below `2^32 q` in magnitude, since `|t q| <= 2^31 q`.
+    let t = vmulq_s32(low_halves, vdupq_n_s32(QINV));
+    let low = vmlsl_s32(low, vget_low_s32(t), vdup_n_s32(Q));
+    let high = vmlsl_high_s32(high, t, vdupq_n_s32(Q));
+    vuzp2q_s32(vreinterpretq_s32_s64(low), vreinterpretq_s32_s64(high))
+}
+
+/// Accumulate `s = sum_j a[j] * b[j]` over a row of at most 256 terms, optionally subtract
+/// `c * d`, and reduce to `s / R mod q` in `(-q, q)` for R = 2^32.
+#[inline]
+#[target_feature(enable = "neon")]
+fn dot_minus_montgomery(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> Vectors {
+    let mut v: Vectors = [vdupq_n_s32(0); 64];
+    for (i, v) in v.iter_mut().enumerate() {
+        let (mut low, mut high) = (vdupq_n_s64(0), vdupq_n_s64(0));
+        for (a, b) in a.iter().zip(b) {
+            let (a, b) = (coefficients(a, i), coefficients(b, i));
+            low = vmlal_s32(low, vget_low_s32(a), vget_low_s32(b));
+            high = vmlal_high_s32(high, a, b);
+        }
+        if let Some((c, d)) = minus {
+            let (c, d) = (coefficients(c, i), coefficients(d, i));
+            low = vmlsl_s32(low, vget_low_s32(c), vget_low_s32(d));
+            high = vmlsl_high_s32(high, c, d);
+        }
+
+        *v = montgomery_reduce(low, high);
+    }
+    v
+}
+
+/// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
+/// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
+#[allow(unsafe_code, reason = "NEON is part of the target")]
+pub(super) fn dot_minus(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    // SAFETY: this module is compiled only with NEON in the target features.
+    unsafe { dot_minus_neon(a, b, minus) }
+}
+
+#[target_feature(enable = "neon")]
+fn dot_minus_neon(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    let r = (vdupq_n_s32(R.plain), vdupq_n_s32(R.twisted));
+    let mut v = dot_minus_montgomery(a, b, minus);
+    for v in &mut v {
+        // For R = 2^32, reducing the sum s gives s/R mod q. Multiplication
+        // by R mod q restores s mod q.
+        *v = multiply(*v, r.0, r.1);
+    }
+    let mut out = NttPolynomial::default();
+    store(v, &mut out.0);
+    out
+}
+
+/// Apply Algorithm 42 to the row sum `s` of [`dot_minus`] and write the result to `out`. Its
+/// final scaling restores `s` from `s / R`.
+#[allow(unsafe_code, reason = "NEON is part of the target")]
+pub(super) fn dot_minus_ntt_inverse(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+    out: &mut Array<Elem, U256>,
+) {
+    // SAFETY: this module is compiled only with NEON in the target features.
+    unsafe { ntt_inverse_vectors(dot_minus_montgomery(a, b, minus), INVERSE_256_R, out) }
 }
 
 #[cfg(test)]
@@ -410,6 +527,66 @@ mod tests {
                 // SAFETY: this module is compiled only with NEON in the target features.
                 unsafe { check_multiply(spread.clone().chain(edges), factor) };
             }
+        }
+    }
+
+    #[test]
+    fn montgomery_reduce_within_the_accumulator_bound() {
+        let largest = i64::from(Q - 1) * i64::from(Q - 1);
+        let bound = 256 * largest;
+        let spread = (-largest..=bound).step_by(2_147_483_629 * 1021);
+        let edges = [-largest, -1, 0, 1, largest, bound - 1, bound];
+        let mut inputs = spread.chain(edges).peekable();
+        while inputs.peek().is_some() {
+            let values: [i64; 4] = core::array::from_fn(|_| inputs.next().unwrap_or(0));
+            // SAFETY: this module is compiled only with NEON in the target features, and each
+            // pair of types is 16 bytes of plain data.
+            let reduced: [i32; 4] = unsafe {
+                let low = core::mem::transmute::<[i64; 2], int64x2_t>([values[0], values[1]]);
+                let high = core::mem::transmute::<[i64; 2], int64x2_t>([values[2], values[3]]);
+                core::mem::transmute(montgomery_reduce(low, high))
+            };
+            for (a, r) in values.iter().zip(reduced) {
+                assert!(r.abs() < Q, "a = {a}");
+                assert_eq!(
+                    (i64::from(r) << 32).rem_euclid(i64::from(Q)),
+                    a.rem_euclid(i64::from(Q)),
+                    "a = {a}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ntt_inverse_of_signed_values() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (2 * Q as u64 - 1)) as i32 - (Q - 1)
+        };
+        let extremes: [[i32; 256]; 3] = [
+            [Q - 1; 256],
+            [1 - Q; 256],
+            core::array::from_fn(|i| if i % 2 == 0 { Q - 1 } else { 1 - Q }),
+        ];
+        let inputs = extremes
+            .into_iter()
+            .chain((0..64).map(|_| core::array::from_fn(|_| random())));
+        for input in inputs {
+            let canonical = Array::from_fn(|i| Elem::new(input[i].rem_euclid(Q) as u32));
+            let mut inverse = Array::default();
+            // SAFETY: this module is compiled only with NEON in the target features, and both
+            // types are 1024 bytes of plain data.
+            unsafe {
+                ntt_inverse_vectors(
+                    core::mem::transmute::<[i32; 256], Vectors>(input),
+                    INVERSE_256,
+                    &mut inverse,
+                );
+            }
+            assert_eq!(inverse, ntt_inverse(&canonical));
         }
     }
 

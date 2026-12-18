@@ -7,7 +7,7 @@ use crate::{
     algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add_assign, decompose, norm_reaches},
     crypto::H,
     hint::Hint,
-    ntt::{Ntt, NttInverse},
+    ntt::Ntt,
     param::SamplingSize,
     sampling::{expand_a, expand_mask, expand_s, sample_in_ball},
 };
@@ -72,8 +72,7 @@ impl<P: MlDsaParams> SigningKey<P> {
 
         // Compute derived values
         let s1_hat = s1.ntt();
-        let As1_hat = &A_hat * &s1_hat;
-        let mut t = As1_hat.ntt_inverse();
+        let mut t = A_hat.mul_ntt_inverse(&s1_hat);
         add_assign(&mut t, &s2);
 
         // Compress and encode
@@ -398,7 +397,7 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
         let mut w1 = Vector::<P::K>::default();
         for kappa in signing_nonces::<P>() {
             let y = expand_mask::<P::L, P::Gamma1>(&rhopp, kappa);
-            let w = (&self.A_hat * &y.ntt()).ntt_inverse();
+            let w = self.A_hat.mul_ntt_inverse(&y.ntt());
             let mut w0 = w;
             decompose::<P::K, P::TwoGamma2>(&mut w1, &mut w0);
 
@@ -631,8 +630,7 @@ impl<P: MlDsaParams> signature::Keypair for ExpandedSigningKey<P> {
     /// provide the precomputed public key associated with the private key
     /// itself.
     fn verifying_key(&self) -> Self::VerifyingKey {
-        let As1 = &self.A_hat * &self.s1_hat;
-        let mut t = As1.ntt_inverse();
+        let mut t = self.A_hat.mul_ntt_inverse(&self.s1_hat);
         add_assign(&mut t, &self.s2);
 
         /* Discard t0 */
@@ -744,7 +742,7 @@ fn signing_nonces<P: MlDsaParams>() -> impl Iterator<Item = u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MlDsa44, MlDsa65, MlDsa87};
+    use crate::{MlDsa44, MlDsa65, MlDsa87, ntt::NttInverse};
     use hybrid_array::Array;
     use module_lattice::ArraySize;
 
