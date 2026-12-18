@@ -1,12 +1,12 @@
 use crate::{
-    algebra::{AlgebraExt, BaseField, Decompose, Elem, NttPolynomial, Polynomial},
+    algebra::{self, AlgebraExt, BaseField, Elem, NttPolynomial, Polynomial, Vector},
     ntt::{Ntt, NttInverse},
     rng::{PrivateRng, PublicRng},
 };
 use checkct_macros::checkct;
 use core::hint::black_box;
 use ctutils::{CtLt, CtSelect};
-use hybrid_array::Array;
+use hybrid_array::{Array, typenum::U1};
 use ml_dsa::{MlDsa44, MlDsa65, MlDsaParams};
 use module_lattice::{Field, MultiplyNtt};
 
@@ -54,6 +54,6 @@ probe!(
     )
 );
 
-fn decompose<P: MlDsaParams>() -> (Elem, Elem) {
-    secret_elem().decompose::<P::TwoGamma2>()
+fn decompose<P: MlDsaParams>() -> (Vector<U1>, Vector<U1>) {
+    algebra::decompose::<U1, P::TwoGamma2>(&Vector::new(Array::from([secret_poly()])))
 }
