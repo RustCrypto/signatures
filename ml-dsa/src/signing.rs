@@ -4,7 +4,7 @@
 
 use crate::{
     B32, B64, ExpandedSigningKeyBytes, MlDsaParams, MuBuilder, Seed, Signature, VerifyingKey,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, decompose, norm_reaches},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add_assign, decompose, norm_reaches},
     crypto::H,
     hint::Hint,
     ntt::{Ntt, NttInverse},
@@ -73,7 +73,8 @@ impl<P: MlDsaParams> SigningKey<P> {
         // Compute derived values
         let s1_hat = s1.ntt();
         let As1_hat = &A_hat * &s1_hat;
-        let t = add(&As1_hat.ntt_inverse(), &s2);
+        let mut t = As1_hat.ntt_inverse();
+        add_assign(&mut t, &s2);
 
         // Compress and encode
         let (t1, t0) = t.power2round();
@@ -394,10 +395,12 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             .squeeze_new();
 
         // Rejection sampling loop
+        let mut w1 = Vector::<P::K>::default();
         for kappa in signing_nonces::<P>() {
             let y = expand_mask::<P::L, P::Gamma1>(&rhopp, kappa);
             let w = (&self.A_hat * &y.ntt()).ntt_inverse();
-            let (w1, w0) = decompose::<P::K, P::TwoGamma2>(&w);
+            let mut w0 = w;
+            decompose::<P::K, P::TwoGamma2>(&mut w1, &mut w0);
 
             let w1_tilde = P::encode_w1(&w1);
             let c_tilde = H::default()
@@ -407,15 +410,15 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let c = sample_in_ball(&c_tilde, P::TAU);
             let c_hat = c.ntt();
 
-            let steps::Response { z, r0 } =
-                steps::response::<P>(&y, &w0, &c_hat, &self.s1_hat, &self.s2_hat);
+            let z = steps::response::<P>(&y, &mut w0, &c_hat, &self.s1_hat, &self.s2_hat);
+            let mut r0 = w0;
 
             if norm_reaches(&z, P::GAMMA1_MINUS_BETA) || norm_reaches(&r0, P::GAMMA2_MINUS_BETA) {
                 continue;
             }
 
-            let (ct0, r0_ct0) = steps::hint_polynomials::<P>(&r0, &c_hat, &self.t0_hat);
-            let h = Hint::<P>::from_low_bits(&r0_ct0, &w1);
+            let ct0 = steps::hint_polynomials::<P>(&mut r0, &c_hat, &self.t0_hat);
+            let h = Hint::<P>::from_low_bits(&r0, &w1);
 
             if norm_reaches(&ct0, P::Gamma2::U32) || h.hamming_weight() > P::Omega::USIZE {
                 continue;
@@ -629,7 +632,8 @@ impl<P: MlDsaParams> signature::Keypair for ExpandedSigningKey<P> {
     /// itself.
     fn verifying_key(&self) -> Self::VerifyingKey {
         let As1 = &self.A_hat * &self.s1_hat;
-        let t = add(&As1.ntt_inverse(), &self.s2);
+        let mut t = As1.ntt_inverse();
+        add_assign(&mut t, &self.s2);
 
         /* Discard t0 */
         let (t1, _) = t.power2round();

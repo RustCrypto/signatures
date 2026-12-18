@@ -44,7 +44,9 @@ struct PrecomputedValues<P: ParameterSet> {
 
 impl<P: MlDsaParams> PrecomputedValues<P> {
     fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
-        let t1_2d_hat = shift_left_13(t1).ntt();
+        let mut t1_2d = t1.clone();
+        shift_left_13(&mut t1_2d);
+        let t1_2d_hat = t1_2d.ntt();
 
         Self {
             A_hat,

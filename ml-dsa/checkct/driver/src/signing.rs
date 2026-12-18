@@ -69,9 +69,10 @@ fn commitment<P: MlDsaParams>() {
 }
 
 fn response<P: MlDsaParams>() {
-    let signing_steps::Response { z, r0 } = signing_steps::response::<P>(
+    let mut r0 = secret_vector();
+    let z = signing_steps::response::<P>(
         &secret_vector(),
-        &secret_vector(),
+        &mut r0,
         &NttPolynomial::new(secret_poly().0),
         &secret_ntt_vector(),
         &secret_ntt_vector(),
@@ -86,8 +87,9 @@ fn response<P: MlDsaParams>() {
 }
 
 fn hint_polynomials<P: MlDsaParams>() {
-    let (ct0, r) = signing_steps::hint_polynomials::<P>(
-        &secret_vector(),
+    let mut r = secret_vector();
+    let ct0 = signing_steps::hint_polynomials::<P>(
+        &mut r,
         &NttPolynomial::new(secret_poly().0),
         &secret_ntt_vector(),
     );

@@ -565,7 +565,10 @@ mod test {
     }
 
     fn signing_from_low_bits_matches_fips204<P: SignatureParams>() {
-        use crate::algebra::{add, decompose, sub};
+        use crate::algebra::{
+            decompose,
+            test::{add, sub},
+        };
         use hybrid_array::typenum::U1;
 
         let vector = |p: Polynomial| Vector::<U1>::new(Array::from([p]));
@@ -576,7 +579,9 @@ mod test {
         let mut next = 0;
         while next < BaseField::Q {
             let w = vector(consecutive(&mut next));
-            let (w1, w0) = decompose::<U1, P::TwoGamma2>(&w);
+            let mut w0 = w.clone();
+            let mut w1 = Vector::<U1>::default();
+            decompose::<U1, P::TwoGamma2>(&mut w1, &mut w0);
             for cs2 in cs2_values {
                 let cs2 = vector(constant(cs2));
                 let r0 = sub(&w0, &cs2);
