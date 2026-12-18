@@ -68,11 +68,19 @@ pub use signature_encoding::*;
 pub use signing_key::*;
 pub use verifying_key::*;
 
+use core::ops::{Div, Mul};
 use fors::ForsParams;
+use hybrid_array::ArraySize;
+use typenum::{U2, U3};
 
 /// Specific parameters for each of the 12 FIPS parameter sets
 #[allow(private_bounds)] // Intentionally un-usable type
-pub trait ParameterSet: ForsParams + SigningKeyLen + VerifyingKeyLen + SignatureLen {
+pub trait ParameterSet:
+    ForsParams
+    + SigningKeyLen
+    + VerifyingKeyLen<VkLen: Div<U2, Output: Mul<U3, Output: ArraySize>>>
+    + SignatureLen
+{
     /// Human-readable name for parameter set, matching the FIPS-205 designations
     const NAME: &'static str;
 

@@ -132,11 +132,12 @@ where
         let msg = msgs[i].as_slice();
         writeln!(resp, "msg = {}", hex::encode_upper(msg)).unwrap();
 
-        let mut seed = vec![0; (P::VkLen::USIZE * 3) / 2];
+        let mut seed = Seed::<P>::default();
         rng.fill_bytes(&mut seed);
-        let seed_rng = ConstRng(seed);
+        let seed_rng = ConstRng(seed.to_vec());
 
         let sk = SigningKey::<P>::new(&mut UnwrapErr(seed_rng));
+        assert_eq!(sk, SigningKey::<P>::from_seed(&seed));
         let pk = sk.verifying_key();
 
         writeln!(resp, "pk = {}", hex::encode_upper(pk.to_bytes())).unwrap();
