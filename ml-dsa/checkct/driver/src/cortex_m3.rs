@@ -2,7 +2,7 @@
 //! Arguments stay opaque so LLVM cannot specialize the arithmetic to a test key.
 use crate::{
     MlDsaParams,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Polynomial, Vector, negate},
     hint::Hint,
     ntt::{Ntt, NttInverse},
     params::Params,
@@ -30,7 +30,7 @@ fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
         signing_steps::response::<P>(&input.y, &w, &c_hat, &input.s1_hat, &input.s2_hat);
     let (ct0, r) = signing_steps::hint_polynomials::<P>(&w, &cs2, &c_hat, &input.t0_hat);
     black_box((z.infinity_norm(), r0.infinity_norm(), ct0.infinity_norm()));
-    let minus_ct0 = -&ct0;
+    let minus_ct0 = negate(&ct0);
     black_box(Hint::<P>::new(&minus_ct0, &r));
 }
 

@@ -2,7 +2,7 @@
 
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
-    algebra::{Elem, NttMatrix, NttVector, Vector},
+    algebra::{NttMatrix, NttVector, Vector, shift_left_13},
     crypto::H,
     ntt::{Ntt, NttInverse},
     param::ParameterSet,
@@ -44,7 +44,7 @@ struct PrecomputedValues<P: ParameterSet> {
 
 impl<P: MlDsaParams> PrecomputedValues<P> {
     fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
-        let t1_2d_hat = (Elem::new(1 << 13) * t1).ntt();
+        let t1_2d_hat = shift_left_13(t1).ntt();
 
         Self {
             A_hat,

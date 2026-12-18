@@ -4,7 +4,7 @@
 
 use crate::{
     B32, B64, ExpandedSigningKeyBytes, MlDsaParams, MuBuilder, Seed, Signature, VerifyingKey,
-    algebra::{AlgebraExt, NttMatrix, NttVector, Vector},
+    algebra::{AlgebraExt, NttMatrix, NttVector, Vector, add, negate},
     crypto::H,
     hint::Hint,
     ntt::{Ntt, NttInverse},
@@ -73,7 +73,7 @@ impl<P: MlDsaParams> SigningKey<P> {
         // Compute derived values
         let s1_hat = s1.ntt();
         let As1_hat = &A_hat * &s1_hat;
-        let t = &As1_hat.ntt_inverse() + &s2;
+        let t = add(&As1_hat.ntt_inverse(), &s2);
 
         // Compress and encode
         let (t1, t0) = t.power2round();
@@ -417,7 +417,7 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             }
 
             let (ct0, w_cs2_ct0) = steps::hint_polynomials::<P>(&w, &cs2, &c_hat, &self.t0_hat);
-            let minus_ct0 = -&ct0;
+            let minus_ct0 = negate(&ct0);
             let h = Hint::<P>::new(&minus_ct0, &w_cs2_ct0);
 
             if ct0.infinity_norm() >= P::Gamma2::U32 || h.hamming_weight() > P::Omega::USIZE {
@@ -632,7 +632,7 @@ impl<P: MlDsaParams> signature::Keypair for ExpandedSigningKey<P> {
     /// itself.
     fn verifying_key(&self) -> Self::VerifyingKey {
         let As1 = &self.A_hat * &self.s1_hat;
-        let t = &As1.ntt_inverse() + &self.s2;
+        let t = add(&As1.ntt_inverse(), &self.s2);
 
         /* Discard t0 */
         let (t1, _) = t.power2round();

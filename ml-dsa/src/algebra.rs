@@ -223,6 +223,31 @@ pub(crate) fn sub<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
     out
 }
 
+/// Returns `-a` per coefficient.
+pub(crate) fn negate<K: ArraySize>(a: &Vector<K>) -> Vector<K> {
+    let mut out = Vector::<K>::default();
+    for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
+        *out = sub_from(0, a);
+    }
+    out
+}
+
+/// Returns `c - a` per coefficient, for `c < q`.
+pub(crate) fn sub_from(c: u32, a: &Polynomial) -> Polynomial {
+    Polynomial::new(montgomery::sub(&[Elem::new(c); 256].into(), &a.0))
+}
+
+/// Returns `2^13 a` per coefficient, for coefficients below `2^10`.
+pub(crate) fn shift_left_13<K: ArraySize>(a: &Vector<K>) -> Vector<K> {
+    let mut out = Vector::<K>::default();
+    for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
+        for (out, a) in out.0.iter_mut().zip(a.0.iter()) {
+            *out = Elem::new(a.0 << 13);
+        }
+    }
+    out
+}
+
 pub(crate) trait Decompose {
     fn decompose<TwoGamma2: Unsigned>(self) -> (Elem, Elem);
 }
@@ -673,5 +698,35 @@ pub(crate) mod test {
                 assert_eq!(sub(&a, &b), &a - &b);
             }
         }
+    }
+
+    #[test]
+    fn mask_helpers_match_the_field_operators_for_every_field_element() {
+        let constants = [0, 1, 2, 4, 1 << 12, 1 << 17, 1 << 19, BaseField::Q - 1];
+        let mut next = 0;
+        while next < Q {
+            let a = Polynomial::new(Array::from_fn(|_| {
+                let x = next.min(Q - 1);
+                next += 1;
+                elem(x)
+            }));
+            for c in constants {
+                let expected = Polynomial::new(a.0.iter().map(|x| Elem::new(c) - *x).collect());
+                assert_eq!(sub_from(c, &a), expected, "c = {c}");
+            }
+
+            let a = Vector::<U1>::new(Array::from([a]));
+            assert_eq!(negate(&a), -&a);
+        }
+    }
+
+    #[test]
+    fn shift_left_13_matches_the_field_product() {
+        let a = Polynomial::new(Array::from_fn(|i| {
+            Elem::new(u32::try_from(i).unwrap() * 4 + 3)
+        }));
+        let v = Vector::<U1>::new(Array::from([a]));
+        assert!(v.0.iter().flat_map(|p| p.0.iter()).any(|x| x.0 == 1023));
+        assert_eq!(shift_left_13(&v), Elem::new(1 << 13) * &v);
     }
 }
