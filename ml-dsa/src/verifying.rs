@@ -4,7 +4,7 @@ use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
     algebra::{NttMatrix, NttVector, Vector, shift_left_13},
     crypto::H,
-    ntt::{Ntt, NttInverse},
+    ntt::Ntt,
     param::ParameterSet,
     param::VerifyingKeySize,
     sampling::{expand_a, sample_in_ball},
@@ -121,10 +121,12 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let c_hat = c.ntt();
         // Reconstruct one polynomial at a time to avoid temporary K-vectors.
         let mut w1p = Vector::new(Array::from_fn(|i| {
-            self.precomputed_values
-                .A_hat
-                .mul_sub_row(i, &z_hat, &c_hat, &self.precomputed_values.t1_2d_hat.0[i])
-                .ntt_inverse()
+            self.precomputed_values.A_hat.mul_sub_row_ntt_inverse(
+                i,
+                &z_hat,
+                &c_hat,
+                &self.precomputed_values.t1_2d_hat.0[i],
+            )
         }));
         sigma.h.use_hint(&mut w1p);
 

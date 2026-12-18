@@ -57,7 +57,14 @@ const ZETAS: [i32; 256] = {
 };
 
 /// `256^-1 * 2^32 mod q`, the final scaling of `NTT^-1` in Montgomery form.
+#[cfg(test)]
 const INVERSE_256: i32 = to_montgomery(8_347_681);
+
+/// `256^-1 * R * 2^32 mod q` for `R = 2^32`, the final scaling of `NTT^-1` for an input of
+/// `s / R` in Montgomery form.
+#[allow(clippy::integer_division_remainder_used, reason = "constant")]
+const INVERSE_256_R: i32 =
+    to_montgomery(8_347_681 * BaseField::MONTGOMERY.r_mod_q() as u64 % Q as u64);
 
 /// Coefficients in vectors of eight.
 type Vectors = [__m256i; 32];
@@ -370,11 +377,17 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> Array<Elem, U256> {
 }
 
 /// Algorithm 42: `NTT^-1`.
+#[cfg(test)]
 #[target_feature(enable = "avx2")]
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    let mut v = load(input);
+    ntt_inverse_vectors(load(input), INVERSE_256)
+}
 
-    // Eight layers take canonical values to at most `256 (q - 1) < 2^31`.
+/// Apply Algorithm 42 to values in `(-q, q)`, with `scale` as the final scaling.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn ntt_inverse_vectors(mut v: Vectors, scale: i32) -> Array<Elem, U256> {
+    // Eight layers take values in `(-q, q)` to at most `256 (q - 1) < 2^31` in magnitude.
     for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut x = [_mm256_set1_epi32(0); 8];
         for pair in 0..4 {
@@ -399,7 +412,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         *block = x;
     }
 
-    let scale = Factor::splat(INVERSE_256);
+    let scale = Factor::splat(scale);
     for offset in 0..4 {
         let mut x: [_; 8] = core::array::from_fn(|m| v[offset + 4 * m]);
         ntt_inverse_layer::<1>(&mut x, 4, 0);
@@ -445,15 +458,15 @@ fn montgomery_reduce(even: __m256i, odd: __m256i) -> __m256i {
     _mm256_blend_epi32::<0b1010_1010>(_mm256_srli_epi64::<32>(quotient(even)), quotient(odd))
 }
 
-/// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
-/// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
+/// Accumulate `s = sum_j a[j] * b[j]` over a row of at most 256 terms, optionally subtract
+/// `c * d`, and reduce to `s / R mod q` in `(-q, q)` for R = 2^32.
+#[inline]
 #[target_feature(enable = "avx2")]
-pub(super) fn dot_minus(
+fn dot_minus_montgomery(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
-) -> NttPolynomial {
-    let r2 = Factor::splat(BaseField::MONTGOMERY.r2());
+) -> Vectors {
     let mut v: Vectors = [_mm256_setzero_si256(); 32];
     for (i, v) in v.iter_mut().enumerate() {
         let (mut even, mut odd) = (_mm256_setzero_si256(), _mm256_setzero_si256());
@@ -468,11 +481,38 @@ pub(super) fn dot_minus(
             odd = _mm256_sub_epi64(odd, term.1);
         }
 
+        *v = montgomery_reduce(even, odd);
+    }
+    v
+}
+
+/// FIPS 204 Algorithm 45 over a row of at most 256 terms. Accumulate
+/// `sum_j a[j] * b[j]` and optionally subtract `c * d` before reduction.
+#[target_feature(enable = "avx2")]
+pub(super) fn dot_minus(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> NttPolynomial {
+    let r2 = Factor::splat(BaseField::MONTGOMERY.r2());
+    let mut v = dot_minus_montgomery(a, b, minus);
+    for v in &mut v {
         // For R = 2^32, reducing the sum s gives s/R mod q. Montgomery
         // multiplication by R^2 restores (s/R) * R^2 / R = s mod q.
-        *v = multiply(montgomery_reduce(even, odd), r2);
+        *v = multiply(*v, r2);
     }
     NttPolynomial::new(store(v))
+}
+
+/// Apply Algorithm 42 to the row sum `s` of [`dot_minus`]. Its final scaling restores `s` from
+/// `s / R`.
+#[target_feature(enable = "avx2")]
+pub(super) fn dot_minus_ntt_inverse(
+    a: &[NttPolynomial],
+    b: &[NttPolynomial],
+    minus: Option<(&NttPolynomial, &NttPolynomial)>,
+) -> Array<Elem, U256> {
+    ntt_inverse_vectors(dot_minus_montgomery(a, b, minus), INVERSE_256_R)
 }
 
 #[cfg(test)]
@@ -557,6 +597,44 @@ mod tests {
                     assert_eq!(product[lane], expected);
                 }
             }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::integer_division_remainder_used, reason = "public test inputs")]
+    fn ntt_inverse_of_signed_values() {
+        if !super::super::avx2_cpuid::get() {
+            return;
+        }
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (2 * Q as u64 - 1)) as i32 - (Q - 1)
+        };
+        let extremes: [[i32; 256]; 3] = [
+            [Q - 1; 256],
+            [1 - Q; 256],
+            core::array::from_fn(|i| if i % 2 == 0 { Q - 1 } else { 1 - Q }),
+        ];
+        let inputs = extremes
+            .into_iter()
+            .chain((0..64).map(|_| core::array::from_fn(|_| random())));
+        for input in inputs {
+            let canonical = Array::from_fn(|i| Elem::new(input[i].rem_euclid(Q) as u32));
+            // SAFETY: the CPU supports AVX2, and both types are 1024 bytes of plain data.
+            let (inverse, expected) = unsafe {
+                (
+                    ntt_inverse_vectors(
+                        core::mem::transmute::<[i32; 256], Vectors>(input),
+                        INVERSE_256,
+                    ),
+                    ntt_inverse(&canonical),
+                )
+            };
+            assert_eq!(inverse, expected);
         }
     }
 
