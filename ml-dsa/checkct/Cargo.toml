@@ -34,6 +34,7 @@ cpufeatures = "0.3"
 
 # Source-included modules use the same feature cfgs as the library.
 [features]
+alloc = ["ml-dsa/alloc"]
 zeroize = ["ml-dsa/zeroize", "dep:zeroize"]
 
 [lints.rust]

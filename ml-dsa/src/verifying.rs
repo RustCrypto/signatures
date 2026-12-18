@@ -1,20 +1,30 @@
 //! ML-DSA signature verification.
 
+#[cfg(feature = "alloc")]
+use crate::sampling::expand_a;
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
-    algebra::{NttMatrix, NttVector, Vector, shift_left_13},
+    algebra::{NttMatrix, NttPolynomial, NttVector, Polynomial, Vector, shift_left_13},
     crypto::H,
     ntt::Ntt,
     param::ParameterSet,
     param::VerifyingKeySize,
-    sampling::{expand_a, sample_in_ball},
+    sampling::sample_in_ball,
 };
+#[cfg(not(feature = "alloc"))]
+use crate::{ntt::dot_minus_ntt_inverse, sampling::expand_a_row};
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
 use module_lattice::MaybeBox;
+#[cfg(not(feature = "alloc"))]
+use module_lattice::Truncate;
 use shake::Shake256;
 use signature::{DigestVerifier, Error, MultipartVerifier};
 
 /// An ML-DSA verification key.
+///
+/// The `alloc` feature trades memory for faster repeated verification with the same key. With it,
+/// the key stores the expanded public matrix. Without it, the key is smaller and decoding and
+/// verifying need far less stack, but every verification expands the matrix again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifyingKey<P: ParameterSet> {
     /// Public seed used to deterministically re-expand `A_hat`.
@@ -32,6 +42,10 @@ pub struct VerifyingKey<P: ParameterSet> {
 #[derive(Clone, Debug, PartialEq)]
 struct PrecomputedValues<P: ParameterSet> {
     /// Expanded public matrix in NTT domain.
+    ///
+    /// Only kept with `alloc`. Without it, verification expands one row at a time instead, which
+    /// is slower but needs far less stack.
+    #[cfg(feature = "alloc")]
     A_hat: NttMatrix<P::K, P::L>,
 
     /// `2ᵈ ⋅ t1` which can be reused in signature verification.
@@ -41,23 +55,26 @@ struct PrecomputedValues<P: ParameterSet> {
     tr: B64,
 }
 
-impl<P: MlDsaParams> PrecomputedValues<P> {
-    fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
+impl<P: MlDsaParams> VerifyingKey<P> {
+    /// `A_hat` is reused if given and expanded from `rho` otherwise. It is only kept with `alloc`.
+    pub(crate) fn new(
+        rho: B32,
+        t1: Vector<P::K>,
+        A_hat: Option<&NttMatrix<P::K, P::L>>,
+        tr: B64,
+    ) -> Self {
+        #[cfg(not(feature = "alloc"))]
+        let _ = A_hat;
+
         let mut t1_2d = t1.clone();
         shift_left_13(&mut t1_2d);
-        let t1_2d_hat = t1_2d.ntt();
 
-        Self {
-            A_hat,
-            t1_2d_hat,
+        let precomputed_values = PrecomputedValues {
+            #[cfg(feature = "alloc")]
+            A_hat: A_hat.map_or_else(|| expand_a(&rho), Clone::clone),
+            t1_2d_hat: t1_2d.ntt(),
             tr,
-        }
-    }
-}
-
-impl<P: MlDsaParams> VerifyingKey<P> {
-    pub(crate) fn new(rho: B32, t1: Vector<P::K>, A_hat: NttMatrix<P::K, P::L>, tr: B64) -> Self {
-        let precomputed_values = PrecomputedValues::new(&t1, tr, A_hat);
+        };
 
         Self {
             rho,
@@ -66,10 +83,26 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         }
     }
 
-    #[inline]
-    fn new_expand_a(rho: B32, t1: Vector<P::K>, tr: B64) -> Self {
-        let A_hat = expand_a(&rho);
-        Self::new(rho, t1, A_hat, tr)
+    /// Compute row `i` of `NTT^-1(A_hat * z_hat - c_hat * t1_2d_hat)` into `out`.
+    fn mul_sub_row_ntt_inverse(
+        &self,
+        i: usize,
+        z_hat: &NttVector<P::L>,
+        c_hat: &NttPolynomial,
+        out: &mut Polynomial,
+    ) {
+        let t1_2d_hat = &self.precomputed_values.t1_2d_hat.0[i];
+
+        #[cfg(feature = "alloc")]
+        self.precomputed_values
+            .A_hat
+            .mul_sub_row_ntt_inverse(i, z_hat, c_hat, t1_2d_hat, out);
+
+        #[cfg(not(feature = "alloc"))]
+        {
+            let A_hat_i = expand_a_row::<P::L>(&self.rho, Truncate::truncate(i));
+            dot_minus_ntt_inverse(&A_hat_i.0, &z_hat.0, Some((c_hat, t1_2d_hat)), out);
+        }
     }
 
     /// Returns `tr`, the hash of the encoded key.
@@ -121,13 +154,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         // Reconstruct one polynomial at a time to avoid temporary K-vectors.
         let mut w1p = Vector::<P::K>::default();
         for (i, w1p) in w1p.0.iter_mut().enumerate() {
-            self.precomputed_values.A_hat.mul_sub_row_ntt_inverse(
-                i,
-                &z_hat,
-                &c_hat,
-                &self.precomputed_values.t1_2d_hat.0[i],
-                w1p,
-            );
+            self.mul_sub_row_ntt_inverse(i, &z_hat, &c_hat, w1p);
         }
         sigma.h.use_hint(&mut w1p);
 
@@ -179,7 +206,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
         let (rho, t1_enc) = P::split_vk(enc);
         let t1 = P::decode_t1(t1_enc);
         let tr = H::default().absorb(enc).squeeze_new();
-        Self::new_expand_a(rho.clone(), t1, tr)
+        Self::new(rho.clone(), t1, None, tr)
     }
 }
 

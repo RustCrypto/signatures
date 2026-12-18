@@ -75,6 +75,7 @@ impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
     }
 
     /// Compute `NTT^-1(self[i] * v - c * t)` into `out`.
+    #[cfg(any(feature = "alloc", test))]
     pub(crate) fn mul_sub_row_ntt_inverse(
         &self,
         i: usize,
