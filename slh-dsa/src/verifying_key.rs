@@ -6,10 +6,9 @@ use crate::address::ForsTree;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use ::signature::{Error, MultipartVerifier, Verifier};
-use core::ops::{Div, Mul};
 use hybrid_array::{Array, ArraySize};
 use rand_core::CryptoRng;
-use typenum::{U, U2, U3, U16, U24, U32, Unsigned};
+use typenum::{U, U16, U24, U32, Unsigned};
 
 #[cfg(feature = "pkcs8")]
 use pkcs8::{der, spki};
@@ -20,7 +19,7 @@ use pkcs8::EncodePublicKey;
 /// A trait specifying the length of a serialized verifying key for a given parameter set
 pub trait VerifyingKeyLen {
     /// The length of the serialized verifying key in bytes
-    type VkLen: ArraySize + Div<U2, Output: Mul<U3, Output: ArraySize>>;
+    type VkLen: ArraySize;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
