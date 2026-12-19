@@ -2,18 +2,16 @@ use crate::ParameterSet;
 use crate::{
     Shake128s,
     fors::ForsSignature,
-    hashes::{
-        Sha2_128f, Sha2_128s, Sha2_192f, Sha2_192s, Sha2_256f, Sha2_256s, Shake128f, Shake192f,
-        Shake192s, Shake256f, Shake256s,
-    },
+    hashes::{Shake128f, Shake192f, Shake192s, Shake256f, Shake256s, Sphincs},
     hypertree::HypertreeSig,
 };
 use ::signature::{Error, SignatureEncoding};
+use digest::block_api::EagerHash;
 use hybrid_array::{
     Array, ArraySize,
     sizes::{U7856, U16224, U17088, U29792, U35664, U49856},
 };
-use typenum::Unsigned;
+use typenum::{U16, U24, U30, U32, U34, U39, U42, U47, U49, Unsigned};
 
 #[cfg(feature = "pkcs8")]
 use pkcs8::{AlgorithmIdentifierRef, der::AnyRef, spki::AssociatedAlgorithmIdentifier};
@@ -177,27 +175,27 @@ impl SignatureLen for Shake256f {
     type SigLen = U49856;
 }
 
-impl SignatureLen for Sha2_128s {
+impl<D: EagerHash> SignatureLen for Sphincs<U16, U30, D, D> {
     type SigLen = U7856;
 }
 
-impl SignatureLen for Sha2_128f {
+impl<D: EagerHash> SignatureLen for Sphincs<U16, U34, D, D> {
     type SigLen = U17088;
 }
 
-impl SignatureLen for Sha2_192s {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U24, U39, F, H> {
     type SigLen = U16224;
 }
 
-impl SignatureLen for Sha2_192f {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U24, U42, F, H> {
     type SigLen = U35664;
 }
 
-impl SignatureLen for Sha2_256s {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U32, U47, F, H> {
     type SigLen = U29792;
 }
 
-impl SignatureLen for Sha2_256f {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U32, U49, F, H> {
     type SigLen = U49856;
 }
 
