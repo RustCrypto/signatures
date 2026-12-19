@@ -23,22 +23,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checkct:
+  ctverify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [binsec, wasmcop]
     steps:
       - uses: actions/checkout@v7
-      - uses: RustCrypto/cargo-checkct@89822f0fe0faaa8c529493c9271912a5ad563d20
+      - uses: RustCrypto/ctverify@master
         with:
+          backend: ${{ matrix.backend }}
           directory: ml-dsa
-          timeout: 120
-          checks: control-flow,memory-access,dividend,divisor
       - name: Check Cortex-M0 code generation on MSRV
+        if: matrix.backend == 'binsec'
         working-directory: ml-dsa/checkct
         run: |
           rustup toolchain install 1.91.0 --profile minimal --target thumbv6m-none-eabi
           rustup override set 1.91.0
           cp cortex-m0-msrv.toml .cargo/config.toml
-          cargo checkct run --dir .. --timeout 120 --checks control-flow,memory-access,dividend,divisor
+          cargo ctverify run --dir .. --timeout 120 --checks control-flow,memory-access,dividend,divisor
 
   cortex-m3:
     runs-on: ubuntu-latest

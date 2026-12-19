@@ -37,4 +37,4 @@ cpufeatures = "0.3"
 zeroize = ["ml-dsa/zeroize", "dep:zeroize"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ml_dsa_checkct)", "cfg(ml_dsa_cortex_m3)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ml_dsa_checkct)", "cfg(ml_dsa_cortex_m3)", "cfg(ctverify_wasmcop)"] }
