@@ -27,12 +27,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [binsec, wasmcop]
     steps:
       - uses: actions/checkout@v7
       - uses: RustCrypto/ctverify@master
         with:
+          backend: ${{ matrix.backend }}
           directory: ml-dsa
       - name: Check Cortex-M0 code generation on MSRV
+        if: matrix.backend == 'binsec'
         working-directory: ml-dsa/checkct
         run: |
           rustup toolchain install 1.91.0 --profile minimal --target thumbv6m-none-eabi
