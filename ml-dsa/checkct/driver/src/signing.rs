@@ -41,7 +41,7 @@ fn mask_unpack<P: MlDsaParams>() {
 
 #[cfg(not(target_arch = "riscv32"))]
 fn commitment<P: MlDsaParams>() {
-    use crate::ntt::{Ntt, NttInverse};
+    use crate::ntt::Ntt;
 
     // TODO: Restore ExpandA here once BINSEC supports NEON TBL (binsec/binsec#74).
     let a_hat = if cfg!(all(
@@ -65,7 +65,7 @@ fn commitment<P: MlDsaParams>() {
     };
 
     let y = secret_vector::<P::L>();
-    black_box((&a_hat * &y.ntt()).ntt_inverse());
+    black_box(a_hat.mul_ntt_inverse(&y.ntt()));
 }
 
 fn response<P: MlDsaParams>() {
