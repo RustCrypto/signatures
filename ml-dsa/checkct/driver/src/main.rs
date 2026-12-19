@@ -41,11 +41,15 @@ mod params;
 mod cortex_m3;
 #[cfg(not(ml_dsa_cortex_m3))]
 mod driver;
-#[cfg(not(ml_dsa_cortex_m3))]
+#[cfg(all(ml_dsa_checkct, not(ml_dsa_cortex_m3)))]
 mod rng;
 #[cfg(not(ml_dsa_cortex_m3))]
 mod signing;
 
+#[cfg(ctverify_wasmcop)]
+checkct_macros::wasmcop!();
+
+#[cfg(ml_dsa_checkct)]
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     #[cfg(ml_dsa_cortex_m3)]
@@ -53,12 +57,14 @@ pub extern "C" fn _start() -> ! {
     panic!()
 }
 
+#[cfg(ml_dsa_checkct)]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     __checkct_panic()
 }
 
 /// The analysis of a path stops when it reaches this function.
+#[cfg(ml_dsa_checkct)]
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn __checkct_panic() -> ! {
