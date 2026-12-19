@@ -17,9 +17,9 @@ use typenum::{Sum, U28};
 
 /// Opaque struct representing a LMS private key
 ///
-/// Note: there is no requirement to map specific LMS algorithms to specific
-/// LM-OTS algorithms so it must be parametrized. With the algorithms provided
-/// by this crate, this is done via
+/// Note: the LM-OTS algorithm must use the same hash function as the LMS
+/// algorithm (SP 800-208 Section 4), but is otherwise independent, so it must
+/// be parametrized. With the algorithms provided by this crate, this is done via
 /// [LmsSha256M32H10](crate::lms::LmsSha256M32H10)<[LmsOtsSha256N32W4](crate::ots::LmsOtsSha256N32W4)>.
 pub struct SigningKey<Mode: LmsMode> {
     id: Identifier,

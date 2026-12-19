@@ -1,4 +1,5 @@
 use crate::ots::util::coefs;
+use crate::sha256_192::Sha256_192;
 use crate::types::Typecode;
 use digest::{Digest, Output};
 use hybrid_array::{Array, ArraySize};
@@ -6,7 +7,7 @@ use sha2::Sha256;
 use static_assertions::const_assert_eq;
 use std::marker::PhantomData;
 use typenum::Unsigned;
-use typenum::consts::{U34, U67, U133, U265};
+use typenum::consts::{U26, U34, U51, U67, U101, U133, U200, U265};
 
 /// The basic trait that must be implemented by any OTS mode.
 pub trait LmsOtsMode: Typecode {
@@ -108,6 +109,14 @@ pub type LmsOtsSha256N32W2 = LmsOtsModeInternal<Sha256, 2, U133, 2>;
 pub type LmsOtsSha256N32W4 = LmsOtsModeInternal<Sha256, 4, U67, 3>;
 /// `LMOTS_SHA256_N32_W8`
 pub type LmsOtsSha256N32W8 = LmsOtsModeInternal<Sha256, 8, U34, 4>;
+/// `LMOTS_SHA256_N24_W1` (RFC 9858 Table 1)
+pub type LmsOtsSha256N24W1 = LmsOtsModeInternal<Sha256_192, 1, U200, 5>;
+/// `LMOTS_SHA256_N24_W2` (RFC 9858 Table 1)
+pub type LmsOtsSha256N24W2 = LmsOtsModeInternal<Sha256_192, 2, U101, 6>;
+/// `LMOTS_SHA256_N24_W4` (RFC 9858 Table 1)
+pub type LmsOtsSha256N24W4 = LmsOtsModeInternal<Sha256_192, 4, U51, 7>;
+/// `LMOTS_SHA256_N24_W8` (RFC 9858 Table 1)
+pub type LmsOtsSha256N24W8 = LmsOtsModeInternal<Sha256_192, 8, U26, 8>;
 
 // make sure that the auto generated N, P, LS, SIG_LEN values are correct
 const_assert_eq!(
@@ -161,6 +170,58 @@ const_assert_eq!(LmsOtsSha256N32W8::N, 32);
 const_assert_eq!(LmsOtsSha256N32W8::P, 34);
 const_assert_eq!(LmsOtsSha256N32W8::LS, 0);
 const_assert_eq!(LmsOtsSha256N32W8::SIG_LEN, 1124);
+
+const_assert_eq!(
+    <LmsOtsSha256N24W1 as LmsOtsMode>::NLen::USIZE,
+    LmsOtsSha256N24W1::N
+);
+const_assert_eq!(
+    <LmsOtsSha256N24W1 as LmsOtsMode>::PLen::USIZE,
+    LmsOtsSha256N24W1::P
+);
+const_assert_eq!(LmsOtsSha256N24W1::N, 24);
+const_assert_eq!(LmsOtsSha256N24W1::P, 200);
+const_assert_eq!(LmsOtsSha256N24W1::LS, 8);
+const_assert_eq!(LmsOtsSha256N24W1::SIG_LEN, 4828);
+
+const_assert_eq!(
+    <LmsOtsSha256N24W2 as LmsOtsMode>::NLen::USIZE,
+    LmsOtsSha256N24W2::N
+);
+const_assert_eq!(
+    <LmsOtsSha256N24W2 as LmsOtsMode>::PLen::USIZE,
+    LmsOtsSha256N24W2::P
+);
+const_assert_eq!(LmsOtsSha256N24W2::N, 24);
+const_assert_eq!(LmsOtsSha256N24W2::P, 101);
+const_assert_eq!(LmsOtsSha256N24W2::LS, 6);
+const_assert_eq!(LmsOtsSha256N24W2::SIG_LEN, 2452);
+
+const_assert_eq!(
+    <LmsOtsSha256N24W4 as LmsOtsMode>::NLen::USIZE,
+    LmsOtsSha256N24W4::N
+);
+const_assert_eq!(
+    <LmsOtsSha256N24W4 as LmsOtsMode>::PLen::USIZE,
+    LmsOtsSha256N24W4::P
+);
+const_assert_eq!(LmsOtsSha256N24W4::N, 24);
+const_assert_eq!(LmsOtsSha256N24W4::P, 51);
+const_assert_eq!(LmsOtsSha256N24W4::LS, 4);
+const_assert_eq!(LmsOtsSha256N24W4::SIG_LEN, 1252);
+
+const_assert_eq!(
+    <LmsOtsSha256N24W8 as LmsOtsMode>::NLen::USIZE,
+    LmsOtsSha256N24W8::N
+);
+const_assert_eq!(
+    <LmsOtsSha256N24W8 as LmsOtsMode>::PLen::USIZE,
+    LmsOtsSha256N24W8::P
+);
+const_assert_eq!(LmsOtsSha256N24W8::N, 24);
+const_assert_eq!(LmsOtsSha256N24W8::P, 26);
+const_assert_eq!(LmsOtsSha256N24W8::LS, 0);
+const_assert_eq!(LmsOtsSha256N24W8::SIG_LEN, 652);
 
 #[cfg(test)]
 mod test {
