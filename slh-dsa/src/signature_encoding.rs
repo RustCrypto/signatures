@@ -2,7 +2,7 @@ use crate::ParameterSet;
 use crate::{
     Shake128s,
     fors::ForsSignature,
-    hashes::{Shake128f, Shake192f, Shake192s, Shake256f, Shake256s, Sphincs},
+    hashes::{Sha2, Shake128f, Shake192f, Shake192s, Shake256f, Shake256s},
     hypertree::HypertreeSig,
 };
 use ::signature::{Error, SignatureEncoding};
@@ -175,27 +175,27 @@ impl SignatureLen for Shake256f {
     type SigLen = U49856;
 }
 
-impl<D: EagerHash> SignatureLen for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> SignatureLen for Sha2<U16, U30, D, D> {
     type SigLen = U7856;
 }
 
-impl<D: EagerHash> SignatureLen for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> SignatureLen for Sha2<U16, U34, D, D> {
     type SigLen = U17088;
 }
 
-impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sha2<U24, U39, F, H> {
     type SigLen = U16224;
 }
 
-impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sha2<U24, U42, F, H> {
     type SigLen = U35664;
 }
 
-impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sha2<U32, U47, F, H> {
     type SigLen = U29792;
 }
 
-impl<F: EagerHash, H: EagerHash> SignatureLen for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> SignatureLen for Sha2<U32, U49, F, H> {
     type SigLen = U49856;
 }
 

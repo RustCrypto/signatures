@@ -1,6 +1,6 @@
 use crate::ParameterSet;
+use crate::Sha2;
 use crate::Shake;
-use crate::Sphincs;
 use crate::address::ForsTree;
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
@@ -234,14 +234,14 @@ impl<P: ParameterSet> TryFrom<pkcs8::SubjectPublicKeyInfoRef<'_>> for VerifyingK
     }
 }
 
-impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U16, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sha2<U16, M, F, H> {
     type VkLen = U<32>;
 }
 
-impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U24, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sha2<U24, M, F, H> {
     type VkLen = U<48>;
 }
-impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sphincs<U32, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> VerifyingKeyLen for Sha2<U32, M, F, H> {
     type VkLen = U<64>;
 }
 

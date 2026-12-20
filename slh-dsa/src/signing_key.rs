@@ -2,7 +2,7 @@ use crate::address::{ForsTree, WotsHash};
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use crate::verifying_key::VerifyingKey;
-use crate::{ParameterSet, PkSeed, Shake, Sphincs, VerifyingKeyLen};
+use crate::{ParameterSet, PkSeed, Sha2, Shake, VerifyingKeyLen};
 use ::signature::{
     Error, KeypairRef, MultipartSigner, RandomizedMultipartSigner, RandomizedSigner, Signer,
     rand_core::{CryptoRng, TryCryptoRng},
@@ -355,14 +355,14 @@ impl<P: ParameterSet> SignatureAlgorithmIdentifier for SigningKey<P> {
         Signature::<P>::ALGORITHM_IDENTIFIER;
 }
 
-impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sphincs<U16, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U16, M, F, H> {
     type SkLen = U<{ 4 * 16 }>;
 }
 
-impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sphincs<U24, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U24, M, F, H> {
     type SkLen = U<{ 4 * 24 }>;
 }
-impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sphincs<U32, M, F, H> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U32, M, F, H> {
     type SkLen = U<{ 4 * 32 }>;
 }
 

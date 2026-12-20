@@ -82,7 +82,7 @@ fn hash_from_state<'a, D: EagerHash, N: ArraySize>(
 /// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware. The
 /// parameter sets keep the SHA2 names and OIDs, so a plugged-in hash must compute SHA-256 or
 /// SHA-512 respectively.
-pub struct Sphincs<N, M, F: EagerHash, H: EagerHash> {
+pub struct Sha2<N, M, F: EagerHash, H: EagerHash> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
     /// State of `F` after `PK.seed` padded to one block.
@@ -91,7 +91,7 @@ pub struct Sphincs<N, M, F: EagerHash, H: EagerHash> {
     h_state: H::Core,
 }
 
-impl<N, M, F: EagerHash, H: EagerHash> Clone for Sphincs<N, M, F, H> {
+impl<N, M, F: EagerHash, H: EagerHash> Clone for Sha2<N, M, F, H> {
     fn clone(&self) -> Self {
         Self {
             _n: core::marker::PhantomData,
@@ -102,13 +102,13 @@ impl<N, M, F: EagerHash, H: EagerHash> Clone for Sphincs<N, M, F, H> {
     }
 }
 
-impl<N, M, F: EagerHash, H: EagerHash> Debug for Sphincs<N, M, F, H> {
+impl<N, M, F: EagerHash, H: EagerHash> Debug for Sha2<N, M, F, H> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Sphincs").finish_non_exhaustive()
+        f.debug_struct("Sha2").finish_non_exhaustive()
     }
 }
 
-impl<N: ArraySize, M: ArraySize, F: EagerHash, H: EagerHash> HashSuite for Sphincs<N, M, F, H>
+impl<N: ArraySize, M: ArraySize, F: EagerHash, H: EagerHash> HashSuite for Sha2<N, M, F, H>
 where
     N: Debug + PartialEq + Eq,
     M: Debug + PartialEq + Eq,
@@ -185,30 +185,30 @@ where
 }
 
 /// Component hash functions using SHA2 at Security Category 1
-pub type Sha2L1<N, M> = Sphincs<N, M, Sha256, Sha256>;
+pub type Sha2L1<N, M> = Sha2<N, M, Sha256, Sha256>;
 
 /// Component hash functions using SHA2 at Security Category 3 and 5
-pub type Sha2L35<N, M> = Sphincs<N, M, Sha256, Sha512>;
+pub type Sha2L35<N, M> = Sha2<N, M, Sha256, Sha512>;
 
 /// SHA2 at L1 security with small signatures
 pub type Sha2_128s = Sha2L1<U16, U30>;
-impl<D: EagerHash> WotsParams for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> WotsParams for Sha2<U16, U30, D, D> {
     type WotsMsgLen = U<32>;
     type WotsSigLen = U<35>;
 }
-impl<D: EagerHash> XmssParams for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> XmssParams for Sha2<U16, U30, D, D> {
     type HPrime = U<9>;
 }
-impl<D: EagerHash> HypertreeParams for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> HypertreeParams for Sha2<U16, U30, D, D> {
     type D = U<7>;
     type H = U<63>;
 }
-impl<D: EagerHash> ForsParams for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> ForsParams for Sha2<U16, U30, D, D> {
     type K = U<14>;
     type A = U<12>;
     type MD = U<{ (12 * 14usize).div_ceil(8) }>;
 }
-impl<D: EagerHash> ParameterSet for Sphincs<U16, U30, D, D> {
+impl<D: EagerHash> ParameterSet for Sha2<U16, U30, D, D> {
     const NAME: &'static str = "SLH-DSA-SHA2-128s";
 
     #[cfg(feature = "pkcs8")]
@@ -217,23 +217,23 @@ impl<D: EagerHash> ParameterSet for Sphincs<U16, U30, D, D> {
 
 /// SHA2 at L1 security with fast signatures
 pub type Sha2_128f = Sha2L1<U16, U34>;
-impl<D: EagerHash> WotsParams for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> WotsParams for Sha2<U16, U34, D, D> {
     type WotsMsgLen = U<32>;
     type WotsSigLen = U<35>;
 }
-impl<D: EagerHash> XmssParams for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> XmssParams for Sha2<U16, U34, D, D> {
     type HPrime = U<3>;
 }
-impl<D: EagerHash> HypertreeParams for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> HypertreeParams for Sha2<U16, U34, D, D> {
     type D = U<22>;
     type H = U<66>;
 }
-impl<D: EagerHash> ForsParams for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> ForsParams for Sha2<U16, U34, D, D> {
     type K = U<33>;
     type A = U<6>;
     type MD = U<25>;
 }
-impl<D: EagerHash> ParameterSet for Sphincs<U16, U34, D, D> {
+impl<D: EagerHash> ParameterSet for Sha2<U16, U34, D, D> {
     const NAME: &'static str = "SLH-DSA-SHA2-128f";
 
     #[cfg(feature = "pkcs8")]
@@ -242,23 +242,23 @@ impl<D: EagerHash> ParameterSet for Sphincs<U16, U34, D, D> {
 
 /// SHA2 at L3 security with small signatures
 pub type Sha2_192s = Sha2L35<U24, U39>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U24, U39, F, H> {
     type WotsMsgLen = U<{ 24 * 2 }>;
     type WotsSigLen = U<{ 24 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U24, U39, F, H> {
     type HPrime = U<9>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U24, U39, F, H> {
     type D = U<7>;
     type H = U<63>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U24, U39, F, H> {
     type K = U<17>;
     type A = U<14>;
     type MD = U<{ (14 * 17usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U24, U39, F, H> {
+impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U24, U39, F, H> {
     const NAME: &'static str = "SLH-DSA-SHA2-192s";
 
     #[cfg(feature = "pkcs8")]
@@ -267,23 +267,23 @@ impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U24, U39, F, H> {
 
 /// SHA2 at L3 security with fast signatures
 pub type Sha2_192f = Sha2L35<U24, U42>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U24, U42, F, H> {
     type WotsMsgLen = U<{ 24 * 2 }>;
     type WotsSigLen = U<{ 24 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U24, U42, F, H> {
     type HPrime = U<3>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U24, U42, F, H> {
     type D = U<22>;
     type H = U<66>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U24, U42, F, H> {
     type K = U<33>;
     type A = U<8>;
     type MD = U<{ (33 * 8usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U24, U42, F, H> {
+impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U24, U42, F, H> {
     const NAME: &'static str = "SLH-DSA-SHA2-192f";
 
     #[cfg(feature = "pkcs8")]
@@ -292,23 +292,23 @@ impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U24, U42, F, H> {
 
 /// SHA2 at L5 security with small signatures
 pub type Sha2_256s = Sha2L35<U32, U47>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U32, U47, F, H> {
     type WotsMsgLen = U<{ 32 * 2 }>;
     type WotsSigLen = U<{ 32 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U32, U47, F, H> {
     type HPrime = U<8>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U32, U47, F, H> {
     type D = U<8>;
     type H = U<64>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U32, U47, F, H> {
     type K = U<22>;
     type A = U<14>;
     type MD = U<{ (14 * 22usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U32, U47, F, H> {
+impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U32, U47, F, H> {
     const NAME: &'static str = "SLH-DSA-SHA2-256s";
 
     #[cfg(feature = "pkcs8")]
@@ -317,23 +317,23 @@ impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U32, U47, F, H> {
 
 /// SHA2 at L5 security with fast signatures
 pub type Sha2_256f = Sha2L35<U32, U49>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U32, U49, F, H> {
     type WotsMsgLen = U<{ 32 * 2 }>;
     type WotsSigLen = U<{ 32 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U32, U49, F, H> {
     type HPrime = U<4>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U32, U49, F, H> {
     type D = U<17>;
     type H = U<68>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U32, U49, F, H> {
     type K = U<35>;
     type A = U<9>;
     type MD = U<{ (35 * 9usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sphincs<U32, U49, F, H> {
+impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U32, U49, F, H> {
     const NAME: &'static str = "SLH-DSA-SHA2-256f";
 
     #[cfg(feature = "pkcs8")]
@@ -401,10 +401,9 @@ mod tests {
             .slh_sign_internal(&[msg], None);
 
         let before = COMPRESSIONS.load(Ordering::Relaxed);
-        let sk =
-            SigningKey::<Sphincs<U16, U34, CountingSha256, CountingSha256>>::slh_keygen_internal(
-                &sk_seed, &sk_prf, &pk_seed,
-            );
+        let sk = SigningKey::<Sha2<U16, U34, CountingSha256, CountingSha256>>::slh_keygen_internal(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
         let sig = sk.slh_sign_internal(&[msg], None);
 
         assert!(COMPRESSIONS.load(Ordering::Relaxed) > before);
