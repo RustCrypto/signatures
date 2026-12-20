@@ -134,9 +134,8 @@ const _: () = assert!(((BaseField::Q - 1 + 127) >> 7) * 11_275 + (1 << 23) < 1 <
 
 /// Algorithm 37 `HighBits` per coefficient, with the FIPS 204 reference rounding: 32-bit
 /// multiplies, no division. The wrap mask goes through a barrier so LLVM cannot branch on it.
-/// Out of line to keep its arrays off the caller's stack.
-#[inline(never)]
-pub(crate) fn high_bits_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> [u32; 256] {
+#[inline(always)]
+pub(crate) fn high_bits_array_inline<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> [u32; 256] {
     const { assert!(TwoGamma2::U32 == TWO_GAMMA2_44 || TwoGamma2::U32 == TWO_GAMMA2_65_87) };
     let mut r1: [u32; 256] = core::array::from_fn(|i| {
         let a1 = (x[i].0 + 127) >> 7;
@@ -163,11 +162,19 @@ pub(crate) fn high_bits_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> [u32; 256
     r1
 }
 
+/// [`high_bits_array_inline`], out of line to keep its arrays off the caller's stack.
+#[inline(never)]
+pub(crate) fn high_bits_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> [u32; 256] {
+    high_bits_array_inline::<TwoGamma2>(x)
+}
+
 /// Algorithm 36 `Decompose` per coefficient, with `r0` canonical. Where `r1` wrapped to 0,
 /// `r0 = r` is already the canonical form of `r - q`.
-#[inline(never)]
-pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 256], [u32; 256]) {
-    let r1 = high_bits_array::<TwoGamma2>(x);
+#[inline(always)]
+pub(crate) fn decompose_array_inline<TwoGamma2: Unsigned>(
+    x: &[Elem; 256],
+) -> ([u32; 256], [u32; 256]) {
+    let r1 = high_bits_array_inline::<TwoGamma2>(x);
     // `r - r1 * 2 * gamma2`, plus `q` when negative.
     let mut r0: [u32; 256] = core::array::from_fn(|i| {
         x[i].0
@@ -180,6 +187,13 @@ pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 25
         *r = r.wrapping_add(n & BaseField::Q);
     }
     (r1, r0)
+}
+
+/// [`decompose_array_inline`], out of line.
+#[inline(never)]
+#[cfg(test)]
+pub(crate) fn decompose_array<TwoGamma2: Unsigned>(x: &[Elem; 256]) -> ([u32; 256], [u32; 256]) {
+    decompose_array_inline::<TwoGamma2>(x)
 }
 
 /// Largest `|x mod+- q|` in a chunk. The mask barriers discourage LLVM from

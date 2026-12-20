@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::algebra::{AlgebraExt, Decompose, high_bits_array};
 use crate::{
-    algebra::{BaseField, Elem, Polynomial, Vector, decompose_array},
+    algebra::{BaseField, Elem, Polynomial, Vector, decompose_array_inline},
     param::{EncodedHint, SignatureParams},
 };
 #[cfg(test)]
@@ -82,12 +82,12 @@ fn make_hint_polynomial<TwoGamma2: Unsigned>(z: &Polynomial, r: &Polynomial) -> 
 }
 
 /// Algorithm 40 `UseHint` applied in place to one polynomial.
-#[inline(never)]
+#[inline(always)]
 #[allow(clippy::integer_division_remainder_used, reason = "params are public")]
-fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polynomial) {
+fn use_hint_inline<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polynomial) {
     let m = (BaseField::Q - 1) / TwoGamma2::U32;
     let gamma2 = TwoGamma2::U32 / 2;
-    let (r1, r0) = decompose_array::<TwoGamma2>(r.0.as_ref());
+    let (r1, r0) = decompose_array_inline::<TwoGamma2>(r.0.as_ref());
     for (j, coeff) in r.0.iter_mut().enumerate() {
         let hinted = u32::from(h[j]);
         // r0 in (0, gamma2].
@@ -96,6 +96,28 @@ fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polyn
         let moved = r1[j] + hinted * (up + (1 - up) * (m - 1));
         *coeff = Elem::new(moved - m * u32::from(moved >= m));
     }
+}
+
+/// [`use_hint_inline`], compiled for AVX2 as well and run that way where the CPU supports it.
+/// Out of line to keep its arrays off the verifier's stack.
+#[inline(never)]
+fn use_hint_polynomial<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polynomial) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if crate::ntt::has_avx2() {
+        #[target_feature(enable = "avx2")]
+        fn avx2<TwoGamma2: Unsigned>(h: &Array<bool, U256>, r: &mut Polynomial) {
+            use_hint_inline::<TwoGamma2>(h, r);
+        }
+
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        unsafe {
+            avx2::<TwoGamma2>(h, r);
+        }
+        return;
+    }
+
+    use_hint_inline::<TwoGamma2>(h, r);
 }
 
 #[derive(Clone, PartialEq, Debug)]
