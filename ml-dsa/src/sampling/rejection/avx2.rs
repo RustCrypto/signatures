@@ -3,7 +3,7 @@
 //! Eight candidates are compared with `q` at once and the accepted ones are moved to the front
 //! of the vector through a table, as the reference AVX2 implementation does.
 
-use crate::algebra::{BaseField, Elem};
+use super::{BaseField, Elem};
 use core::arch::x86_64::{
     _mm_loadl_epi64, _mm256_and_si256, _mm256_castsi256_ps, _mm256_cmpgt_epi32,
     _mm256_cvtepu8_epi32, _mm256_loadu_si256, _mm256_movemask_ps, _mm256_permute4x64_epi64,

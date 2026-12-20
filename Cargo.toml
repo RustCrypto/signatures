@@ -33,7 +33,7 @@ default-members = [
 [workspace.dependencies]
 ctutils = { version = "0.4.7", default-features = false }
 hybrid-array = { version = "0.4", features = ["extra-sizes"] }
-module-lattice = { version = "0.2.6", features = ["ctutils"] }
+module-lattice = { version = "0.2.7", features = ["ctutils"] }
 shake = { version = "0.1", default-features = false }
 zeroize = { version = "1.8.1", default-features = false }
 
@@ -82,6 +82,9 @@ unused_lifetimes = "warn"
 unused_qualifications = "warn"
 
 [patch.crates-io]
+# Use the shared primitives until a release containing them is available.
+module-lattice = { git = "https://github.com/RustCrypto/KEMs", rev = "fd2225058d7e39056f8efb28d664155eb7b05f0f" }
+
 # A global patch crates-io block is used to avoid duplicate dependencies
 # when pulling a member crate through git
 bign-genk = { path = "./bign-genk" }

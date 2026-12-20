@@ -3,7 +3,7 @@
 //! Four candidates are compared with `q` at once and the accepted ones are moved to the front
 //! of the vector through a table, as the AVX2 path does with eight.
 
-use crate::algebra::{BaseField, Elem};
+use super::{BaseField, Elem};
 use core::arch::aarch64::{
     vaddvq_u32, vandq_u32, vcltq_u32, vdupq_n_u32, vld1q_u8, vld1q_u32, vqtbl1q_u8,
     vreinterpretq_u8_u32, vreinterpretq_u32_u8, vst1q_u32,
@@ -75,9 +75,10 @@ fn rej_ntt_coeffs_neon(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> 
     // A step loads 16 bytes and consumes 12, so it runs only while 16 bytes remain and leaves
     // at least four to the scalar loop.
     let mut rest = bytes;
-    while n + 4 <= coeffs.len()
-        && let Some(chunk) = rest.first_chunk::<16>()
-    {
+    while n + 4 <= coeffs.len() {
+        let Some(chunk) = rest.first_chunk::<16>() else {
+            break;
+        };
         // SAFETY: `chunk` is a reference to 16 bytes inside `bytes`.
         let raw = unsafe { vld1q_u8(chunk.as_ptr()) };
         let z = vandq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(raw, spread)), low_23_bits);
