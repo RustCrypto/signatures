@@ -153,12 +153,12 @@ fn load(input: &Array<Elem, U256>) -> Vectors {
     unsafe { core::mem::transmute(f) }
 }
 
-/// Maps `(-q, q)` to `[0, q)`.
+/// Maps `(-q, q)` to `[0, q)` and writes the values to `out`.
 #[allow(unsafe_code, reason = "reinterprets plain data")]
 #[allow(clippy::cast_sign_loss, reason = "the values are in [0, q)")]
 #[inline]
 #[target_feature(enable = "avx2")]
-fn store(mut v: Vectors) -> Array<Elem, U256> {
+fn store(mut v: Vectors, out: &mut Array<Elem, U256>) {
     let q = _mm256_set1_epi32(Q);
     for x in &mut v {
         *x = _mm256_add_epi32(*x, _mm256_and_si256(_mm256_srai_epi32::<31>(*x), q));
@@ -166,7 +166,9 @@ fn store(mut v: Vectors) -> Array<Elem, U256> {
     // SAFETY: both types are 1024 bytes without padding, and every bit pattern is valid. The
     // lanes of a vector are in memory order.
     let f: [i32; 256] = unsafe { core::mem::transmute(v) };
-    Array::from_fn(|i| Elem::new(f[i] as u32))
+    for (out, x) in out.iter_mut().zip(f) {
+        *out = Elem::new(x as u32);
+    }
 }
 
 /// `multiply` of the portable code on eight values.
@@ -337,7 +339,7 @@ fn ntt_inverse_layer<const WIDTH: usize>(x: &mut [__m256i; 8], blocks: usize, j:
 // Each pass keeps eight vectors in registers for several layers, as the s2n-bignum routine
 // does, so every coefficient is loaded and stored twice.
 #[target_feature(enable = "avx2")]
-pub(super) fn ntt(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+pub(super) fn ntt(input: &Array<Elem, U256>, out: &mut Array<Elem, U256>) {
     let mut v = load(input);
 
     // Eight layers take canonical values to below `9q < 2^31`.
@@ -373,20 +375,23 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         }
     }
 
-    store(v)
+    store(v, out);
 }
 
 /// Algorithm 42: `NTT^-1`.
 #[cfg(test)]
 #[target_feature(enable = "avx2")]
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    ntt_inverse_vectors(load(input), INVERSE_256)
+    let mut out = Array::default();
+    ntt_inverse_vectors(load(input), INVERSE_256, &mut out);
+    out
 }
 
-/// Apply Algorithm 42 to values in `(-q, q)`, with `scale` as the final scaling.
+/// Apply Algorithm 42 to values in `(-q, q)`, with `scale` as the final scaling, and write the
+/// result to `out`.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn ntt_inverse_vectors(mut v: Vectors, scale: i32) -> Array<Elem, U256> {
+fn ntt_inverse_vectors(mut v: Vectors, scale: i32, out: &mut Array<Elem, U256>) {
     // Eight layers take values in `(-q, q)` to at most `256 (q - 1) < 2^31` in magnitude.
     for (j, block) in v.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut x = [_mm256_set1_epi32(0); 8];
@@ -423,7 +428,7 @@ fn ntt_inverse_vectors(mut v: Vectors, scale: i32) -> Array<Elem, U256> {
         }
     }
 
-    store(v)
+    store(v, out);
 }
 
 /// Coefficients `8 * i` to `8 * i + 7`.
@@ -501,18 +506,21 @@ pub(super) fn dot_minus(
         // multiplication by R^2 restores (s/R) * R^2 / R = s mod q.
         *v = multiply(*v, r2);
     }
-    NttPolynomial::new(store(v))
+    let mut out = NttPolynomial::default();
+    store(v, &mut out.0);
+    out
 }
 
-/// Apply Algorithm 42 to the row sum `s` of [`dot_minus`]. Its final scaling restores `s` from
-/// `s / R`.
+/// Apply Algorithm 42 to the row sum `s` of [`dot_minus`] and write the result to `out`. Its
+/// final scaling restores `s` from `s / R`.
 #[target_feature(enable = "avx2")]
 pub(super) fn dot_minus_ntt_inverse(
     a: &[NttPolynomial],
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
-) -> Array<Elem, U256> {
-    ntt_inverse_vectors(dot_minus_montgomery(a, b, minus), INVERSE_256_R)
+    out: &mut Array<Elem, U256>,
+) {
+    ntt_inverse_vectors(dot_minus_montgomery(a, b, minus), INVERSE_256_R, out);
 }
 
 #[cfg(test)]
@@ -624,15 +632,15 @@ mod tests {
             .chain((0..64).map(|_| core::array::from_fn(|_| random())));
         for input in inputs {
             let canonical = Array::from_fn(|i| Elem::new(input[i].rem_euclid(Q) as u32));
+            let mut inverse = Array::default();
             // SAFETY: the CPU supports AVX2, and both types are 1024 bytes of plain data.
-            let (inverse, expected) = unsafe {
-                (
-                    ntt_inverse_vectors(
-                        core::mem::transmute::<[i32; 256], Vectors>(input),
-                        INVERSE_256,
-                    ),
-                    ntt_inverse(&canonical),
-                )
+            let expected = unsafe {
+                ntt_inverse_vectors(
+                    core::mem::transmute::<[i32; 256], Vectors>(input),
+                    INVERSE_256,
+                    &mut inverse,
+                );
+                ntt_inverse(&canonical)
             };
             assert_eq!(inverse, expected);
         }
