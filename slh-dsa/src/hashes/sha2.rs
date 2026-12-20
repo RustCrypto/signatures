@@ -10,6 +10,7 @@ use crate::{
 };
 use crate::{PkSeed, SkPrf, SkSeed};
 use digest::block_api::{Block, Buffer, EagerHash, FixedOutputCore, UpdateCore};
+use digest::const_oid::AssociatedOid;
 use digest::{Digest, KeyInit, Mac, Output};
 use hmac::Hmac;
 use hybrid_array::{Array, ArraySize};
@@ -80,8 +81,9 @@ fn hash_from_state<'a, D: EagerHash, N: ArraySize>(
 /// HMAC and MGF1). Follows section 11.2 of FIPS-205, where category 1 uses SHA-256 for
 /// both and categories 3 and 5 use SHA-256 and SHA-512 respectively. Any other
 /// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware. The
-/// parameter sets keep the SHA2 names and OIDs, so a plugged-in hash must compute SHA-256 or
-/// SHA-512 respectively.
+/// parameter sets keep the SHA2 names and OIDs, so `F` must carry the SHA-256 OID and `H`
+/// the SHA-256 (category 1) or SHA-512 (categories 3 and 5) OID, which is checked at
+/// compile time.
 pub struct Sha2<N, M, F: EagerHash, H: EagerHash> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
@@ -89,6 +91,28 @@ pub struct Sha2<N, M, F: EagerHash, H: EagerHash> {
     f_state: F::Core,
     /// State of `H` after `PK.seed` padded to one block.
     h_state: H::Core,
+}
+
+impl<N: ArraySize, M, F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> Sha2<N, M, F, H> {
+    /// Fails to evaluate unless `F` is SHA-256 and `H` is the SHA2 hash for the security
+    /// category of `N` (FIPS-205 section 11.2).
+    const CHECK_HASHES: () = {
+        assert!(
+            matches!(F::OID, Sha256::OID),
+            "SLH-DSA-SHA2 F must be SHA-256"
+        );
+        if N::USIZE == 16 {
+            assert!(
+                matches!(H::OID, Sha256::OID),
+                "SLH-DSA-SHA2 category 1 H must be SHA-256"
+            );
+        } else {
+            assert!(
+                matches!(H::OID, Sha512::OID),
+                "SLH-DSA-SHA2 categories 3 and 5 H must be SHA-512"
+            );
+        }
+    };
 }
 
 impl<N, M, F: EagerHash, H: EagerHash> Clone for Sha2<N, M, F, H> {
@@ -108,15 +132,18 @@ impl<N, M, F: EagerHash, H: EagerHash> Debug for Sha2<N, M, F, H> {
     }
 }
 
-impl<N: ArraySize, M: ArraySize, F: EagerHash, H: EagerHash> HashSuite for Sha2<N, M, F, H>
+impl<N: ArraySize, M: ArraySize, F, H> HashSuite for Sha2<N, M, F, H>
 where
     N: Debug + PartialEq + Eq,
     M: Debug + PartialEq + Eq,
+    F: EagerHash + AssociatedOid,
+    H: EagerHash + AssociatedOid,
 {
     type N = N;
     type M = M;
 
     fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
+        let () = Self::CHECK_HASHES;
         Self {
             _n: core::marker::PhantomData,
             _m: core::marker::PhantomData,
@@ -192,152 +219,228 @@ pub type Sha2L35<N, M> = Sha2<N, M, Sha256, Sha512>;
 
 /// SHA2 at L1 security with small signatures
 pub type Sha2_128s = Sha2L1<U16, U30>;
-impl<D: EagerHash> WotsParams for Sha2<U16, U30, D, D> {
+impl<D: EagerHash + AssociatedOid> WotsParams for Sha2<U16, U30, D, D> {
     type WotsMsgLen = U<32>;
     type WotsSigLen = U<35>;
 }
-impl<D: EagerHash> XmssParams for Sha2<U16, U30, D, D> {
+impl<D: EagerHash + AssociatedOid> XmssParams for Sha2<U16, U30, D, D> {
     type HPrime = U<9>;
 }
-impl<D: EagerHash> HypertreeParams for Sha2<U16, U30, D, D> {
+impl<D: EagerHash + AssociatedOid> HypertreeParams for Sha2<U16, U30, D, D> {
     type D = U<7>;
     type H = U<63>;
 }
-impl<D: EagerHash> ForsParams for Sha2<U16, U30, D, D> {
+impl<D: EagerHash + AssociatedOid> ForsParams for Sha2<U16, U30, D, D> {
     type K = U<14>;
     type A = U<12>;
     type MD = U<{ (12 * 14usize).div_ceil(8) }>;
 }
-impl<D: EagerHash> ParameterSet for Sha2<U16, U30, D, D> {
-    const NAME: &'static str = "SLH-DSA-SHA2-128s";
+impl<D: EagerHash + AssociatedOid> ParameterSet for Sha2<U16, U30, D, D> {
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-128s"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_128_S;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_128_S
+    };
 }
 
 /// SHA2 at L1 security with fast signatures
 pub type Sha2_128f = Sha2L1<U16, U34>;
-impl<D: EagerHash> WotsParams for Sha2<U16, U34, D, D> {
+impl<D: EagerHash + AssociatedOid> WotsParams for Sha2<U16, U34, D, D> {
     type WotsMsgLen = U<32>;
     type WotsSigLen = U<35>;
 }
-impl<D: EagerHash> XmssParams for Sha2<U16, U34, D, D> {
+impl<D: EagerHash + AssociatedOid> XmssParams for Sha2<U16, U34, D, D> {
     type HPrime = U<3>;
 }
-impl<D: EagerHash> HypertreeParams for Sha2<U16, U34, D, D> {
+impl<D: EagerHash + AssociatedOid> HypertreeParams for Sha2<U16, U34, D, D> {
     type D = U<22>;
     type H = U<66>;
 }
-impl<D: EagerHash> ForsParams for Sha2<U16, U34, D, D> {
+impl<D: EagerHash + AssociatedOid> ForsParams for Sha2<U16, U34, D, D> {
     type K = U<33>;
     type A = U<6>;
     type MD = U<25>;
 }
-impl<D: EagerHash> ParameterSet for Sha2<U16, U34, D, D> {
-    const NAME: &'static str = "SLH-DSA-SHA2-128f";
+impl<D: EagerHash + AssociatedOid> ParameterSet for Sha2<U16, U34, D, D> {
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-128f"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_128_F;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_128_F
+    };
 }
 
 /// SHA2 at L3 security with small signatures
 pub type Sha2_192s = Sha2L35<U24, U39>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U24, U39, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> WotsParams
+    for Sha2<U24, U39, F, H>
+{
     type WotsMsgLen = U<{ 24 * 2 }>;
     type WotsSigLen = U<{ 24 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U24, U39, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> XmssParams
+    for Sha2<U24, U39, F, H>
+{
     type HPrime = U<9>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U24, U39, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> HypertreeParams
+    for Sha2<U24, U39, F, H>
+{
     type D = U<7>;
     type H = U<63>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U24, U39, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ForsParams
+    for Sha2<U24, U39, F, H>
+{
     type K = U<17>;
     type A = U<14>;
     type MD = U<{ (14 * 17usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U24, U39, F, H> {
-    const NAME: &'static str = "SLH-DSA-SHA2-192s";
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ParameterSet
+    for Sha2<U24, U39, F, H>
+{
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-192s"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_192_S;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_192_S
+    };
 }
 
 /// SHA2 at L3 security with fast signatures
 pub type Sha2_192f = Sha2L35<U24, U42>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U24, U42, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> WotsParams
+    for Sha2<U24, U42, F, H>
+{
     type WotsMsgLen = U<{ 24 * 2 }>;
     type WotsSigLen = U<{ 24 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U24, U42, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> XmssParams
+    for Sha2<U24, U42, F, H>
+{
     type HPrime = U<3>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U24, U42, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> HypertreeParams
+    for Sha2<U24, U42, F, H>
+{
     type D = U<22>;
     type H = U<66>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U24, U42, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ForsParams
+    for Sha2<U24, U42, F, H>
+{
     type K = U<33>;
     type A = U<8>;
     type MD = U<{ (33 * 8usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U24, U42, F, H> {
-    const NAME: &'static str = "SLH-DSA-SHA2-192f";
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ParameterSet
+    for Sha2<U24, U42, F, H>
+{
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-192f"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_192_F;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_192_F
+    };
 }
 
 /// SHA2 at L5 security with small signatures
 pub type Sha2_256s = Sha2L35<U32, U47>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U32, U47, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> WotsParams
+    for Sha2<U32, U47, F, H>
+{
     type WotsMsgLen = U<{ 32 * 2 }>;
     type WotsSigLen = U<{ 32 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U32, U47, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> XmssParams
+    for Sha2<U32, U47, F, H>
+{
     type HPrime = U<8>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U32, U47, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> HypertreeParams
+    for Sha2<U32, U47, F, H>
+{
     type D = U<8>;
     type H = U<64>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U32, U47, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ForsParams
+    for Sha2<U32, U47, F, H>
+{
     type K = U<22>;
     type A = U<14>;
     type MD = U<{ (14 * 22usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U32, U47, F, H> {
-    const NAME: &'static str = "SLH-DSA-SHA2-256s";
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ParameterSet
+    for Sha2<U32, U47, F, H>
+{
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-256s"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_256_S;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_256_S
+    };
 }
 
 /// SHA2 at L5 security with fast signatures
 pub type Sha2_256f = Sha2L35<U32, U49>;
-impl<F: EagerHash, H: EagerHash> WotsParams for Sha2<U32, U49, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> WotsParams
+    for Sha2<U32, U49, F, H>
+{
     type WotsMsgLen = U<{ 32 * 2 }>;
     type WotsSigLen = U<{ 32 * 2 + 3 }>;
 }
-impl<F: EagerHash, H: EagerHash> XmssParams for Sha2<U32, U49, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> XmssParams
+    for Sha2<U32, U49, F, H>
+{
     type HPrime = U<4>;
 }
-impl<F: EagerHash, H: EagerHash> HypertreeParams for Sha2<U32, U49, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> HypertreeParams
+    for Sha2<U32, U49, F, H>
+{
     type D = U<17>;
     type H = U<68>;
 }
-impl<F: EagerHash, H: EagerHash> ForsParams for Sha2<U32, U49, F, H> {
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ForsParams
+    for Sha2<U32, U49, F, H>
+{
     type K = U<35>;
     type A = U<9>;
     type MD = U<{ (35 * 9usize).div_ceil(8) }>;
 }
-impl<F: EagerHash, H: EagerHash> ParameterSet for Sha2<U32, U49, F, H> {
-    const NAME: &'static str = "SLH-DSA-SHA2-256f";
+impl<F: EagerHash + AssociatedOid, H: EagerHash + AssociatedOid> ParameterSet
+    for Sha2<U32, U49, F, H>
+{
+    const NAME: &'static str = {
+        let () = Self::CHECK_HASHES;
+        "SLH-DSA-SHA2-256f"
+    };
 
     #[cfg(feature = "pkcs8")]
-    const ALGORITHM_OID: pkcs8::ObjectIdentifier = fips205::ID_SLH_DSA_SHA_2_256_F;
+    const ALGORITHM_OID: pkcs8::ObjectIdentifier = {
+        let () = Self::CHECK_HASHES;
+        fips205::ID_SLH_DSA_SHA_2_256_F
+    };
 }
 
 #[cfg(test)]
@@ -389,6 +492,10 @@ mod tests {
         struct CountingSha256(CountingCore);
         impl: BaseFixedTraits Default Clone HashMarker;
     );
+
+    impl AssociatedOid for CountingSha256 {
+        const OID: digest::const_oid::ObjectIdentifier = Sha256::OID;
+    }
 
     #[test]
     fn custom_sha256_matches_sha2_128f() {
