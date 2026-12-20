@@ -83,7 +83,16 @@ fn hash_from_state<'a, D: EagerHash, N: ArraySize>(
 /// [`EagerHash`] can be plugged in, e.g. a SHA-2 implementation backed by hardware. The
 /// parameter sets keep the SHA2 names and OIDs, so `F` must carry the SHA-256 OID and `H`
 /// the SHA-256 (category 1) or SHA-512 (categories 3 and 5) OID, which is checked at
-/// compile time.
+/// compile time:
+///
+/// ```compile_fail,E0080
+/// use slh_dsa::{Sha2, SigningKey};
+/// use typenum::{U32, U49};
+///
+/// // SLH-DSA-SHA2-256f with SHA-256 in place of SHA-512
+/// type Sha256Only = Sha2<U32, U49, sha2::Sha256, sha2::Sha256>;
+/// let sk = SigningKey::<Sha256Only>::new(&mut rand::rng());
+/// ```
 pub struct Sha2<N, M, F: EagerHash, H: EagerHash> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
