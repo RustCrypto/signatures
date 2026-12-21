@@ -8,6 +8,7 @@ members = [
     "ed25519",
     "hbss",
     "lms",
+    "mithril",
     "ml-dsa",
     "ml-dsa/checkct",
     "ml-dsa/checkct/checkct_macros",
@@ -24,6 +25,7 @@ default-members = [
     "ed25519",
     "hbss",
     "lms",
+    "mithril",
     "ml-dsa",
     "rfc6979",
     "slh-dsa",
@@ -94,6 +96,7 @@ ed448 = { path = "./ed448" }
 ed25519 = { path = "./ed25519" }
 hbss = { path = "./hbss" }
 lms-signature = { path = "./lms" }
+mithril = { path = "./mithril" }
 ml-dsa = { path = "./ml-dsa" }
 rfc6979 = { path = "./rfc6979" }
 slh-dsa = { path = "./slh-dsa" }

@@ -1,0 +1,43 @@
+name: mithril
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/mithril.yml"
+      - "mithril/**"
+      - "Cargo.*"
+  push:
+    branches: master
+
+defaults:
+  run:
+    working-directory: mithril
+
+env:
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: "-Dwarnings"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            rust: 1.91.0
+          - runner: ubuntu-latest
+            rust: stable
+          - runner: macos-latest
+            rust: stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - run: cargo check --locked --all-targets --all-features
+      - run: cargo test --locked --release
+      - run: cargo test --locked --release --all-features
+      - run: cargo test --locked --release --no-default-features

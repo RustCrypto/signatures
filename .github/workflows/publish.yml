@@ -9,6 +9,7 @@ on:
       "ed25519/v**",
       "hbss/v**",
       "lms/v**",
+      "mithril/v**",
       "ml-dsa/v**",
       "rfc6979/v**",
       "slh-dsa/v**",

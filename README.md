@@ -6,8 +6,9 @@ public-key cryptography.
 All algorithms reside in the separate crates and implemented using traits from
 the [`signature`](https://docs.rs/signature/) crate.
 
-Crates are designed so they do not require the standard library (i.e. `no_std`)
-and can be easily used for bare-metal or lightweight WebAssembly programming.
+Most crates are designed so they do not require the standard library (i.e.
+`no_std`) and can be used for bare-metal or lightweight WebAssembly programming.
+The experimental [`mithril`] crate uses the standard library.
 
 ## Crates
 
@@ -18,6 +19,7 @@ and can be easily used for bare-metal or lightweight WebAssembly programming.
 | [`ed25519`] | [EdDSA for Curve25519](https://en.wikipedia.org/wiki/EdDSA#Ed25519) | [![crates.io](https://img.shields.io/crates/v/ed25519.svg)](https://crates.io/crates/ed25519) | [![Documentation](https://docs.rs/ed25519/badge.svg)](https://docs.rs/ed25519) | [![ed25519 build](https://github.com/RustCrypto/signatures/actions/workflows/ed25519.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/ed25519.yml)
 | [`ed448`] | [EdDSA for Curve448](https://en.wikipedia.org/wiki/EdDSA#Ed448) | [![crates.io](https://img.shields.io/crates/v/ed448.svg)](https://crates.io/crates/ed448) | [![Documentation](https://docs.rs/ed448/badge.svg)](https://docs.rs/ed448) | [![ed448 build](https://github.com/RustCrypto/signatures/actions/workflows/ed448.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/ed448.yml)
 | [`lms`] | [Leighton-Micali Signature](https://datatracker.ietf.org/doc/html/rfc8554) | [![crates.io](https://img.shields.io/crates/v/lms-signature.svg)](https://crates.io/crates/lms-signature) | [![Documentation](https://docs.rs/lms-signature/badge.svg)](https://docs.rs/ed25519) | [![lms build](https://github.com/RustCrypto/signatures/actions/workflows/lms.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/lms.yml)
+| [`mithril`] | [Mithril threshold ML-DSA](https://mithril-th.org/) (experimental) | [![crates.io](https://img.shields.io/crates/v/mithril.svg)](https://crates.io/crates/mithril) | [![Documentation](https://docs.rs/mithril/badge.svg)](https://docs.rs/mithril) | [![mithril build](https://github.com/RustCrypto/signatures/actions/workflows/mithril.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/mithril.yml)
 | [`ml-dsa`] | [Module Lattice DSA](https://csrc.nist.gov/pubs/fips/204/final) | [![crates.io](https://img.shields.io/crates/v/ml-dsa.svg)](https://crates.io/crates/ml-dsa) | [![Documentation](https://docs.rs/ml-dsa/badge.svg)](https://docs.rs/ml-dsa) | [![lms build](https://github.com/RustCrypto/signatures/actions/workflows/ml-dsa.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/ml-dsa.yml)
 | [`rfc6979`] | [Deterministic (EC)DSA Signatures](https://datatracker.ietf.org/doc/html/rfc6979) | [![crates.io](https://img.shields.io/crates/v/rfc6979.svg)](https://crates.io/crates/rfc6979) | [![Documentation](https://docs.rs/rfc6979/badge.svg)](https://docs.rs/rfc6979) | [![rfc6979 build](https://github.com/RustCrypto/signatures/actions/workflows/rfc6979.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/rfc6979.yml)
 | [`slh-dsa`] | [Stateless Hash-Based Signature](https://csrc.nist.gov/pubs/fips/205/final) | [![crates.io](https://img.shields.io/crates/v/slh-dsa.svg)](https://crates.io/crates/slh-dsa) | [![Documentation](https://docs.rs/slh-dsa/badge.svg)](https://docs.rs/slh-dsa) | [![slh-dsa build](https://github.com/RustCrypto/signatures/actions/workflows/slh-dsa.yml/badge.svg)](https://github.com/RustCrypto/signatures/actions/workflows/slh-dsa.yml)
@@ -32,7 +34,10 @@ crate.
 
 ## License
 
-All crates licensed under either of
+The experimental [mithril](./mithril) crate uses the [MIT license](./mithril/LICENSE-MIT).
+See its [notices](./mithril/NOTICE) for third-party terms.
+
+All other crates are licensed under either of
 
  * [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
  * [MIT license](https://opensource.org/licenses/MIT)
@@ -40,6 +45,10 @@ All crates licensed under either of
 at your option.
 
 ### Contribution
+
+Contributions to `mithril` follow its [MIT-only contribution terms](./mithril#contribution).
+
+For the other crates:
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
@@ -59,6 +68,7 @@ dual licensed as above, without any additional terms or conditions.
 [`ed448`]: ./ed448
 [`ed25519`]: ./ed25519
 [`lms`]: ./lms
+[`mithril`]: ./mithril
 [`ml-dsa`]: ./ml-dsa
 [`rfc6979`]: ./rfc6979
 [`slh-dsa`]: ./slh-dsa
