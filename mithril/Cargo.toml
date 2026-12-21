@@ -1,0 +1,53 @@
+[package]
+name = "mithril"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.91"
+authors = ["RustCrypto Developers"]
+license = "MIT"
+description = "Experimental Mithril threshold signatures for ML-DSA"
+documentation = "https://docs.rs/mithril"
+homepage = "https://github.com/RustCrypto/signatures/tree/master/mithril"
+repository = "https://github.com/RustCrypto/signatures"
+categories = ["algorithms", "cryptography"]
+keywords = ["mpc", "threshold-signatures", "tss", "mithril", "ml-dsa"]
+readme = "README.md"
+# Retain the embedded snapshots in Git. Cargo does not discover these as tests or benches.
+exclude = ["src/ml_dsa/benches/", "src/ml_dsa/tests/"]
+
+[features]
+default = ["rand_core", "alloc", "pkcs8"]
+zeroize = ["dep:zeroize", "hybrid-array/zeroize"]
+rand_core = ["signature/rand_core"]
+alloc = ["pkcs8?/alloc"]
+pkcs8 = ["dep:const-oid", "dep:pkcs8"]
+
+[dependencies]
+hybrid-array.workspace = true
+num-traits = { version = "0.2", default-features = false }
+sha3 = { version = "0.11", default-features = false }
+signature = { version = "3", default-features = false, features = ["digest"] }
+hashbrown = "0.16"
+rand_core = "0.10"
+thiserror = { version = "2", default-features = false }
+serde = { version = "1.0.215", features = ["derive"] }
+postcard = { version = "1.0", features = ["alloc"] }
+hex = { version = "0.4", features = ["serde"] }
+
+# optional dependencies
+const-oid = { version = "0.10", features = ["db"], optional = true }
+pkcs8 = { version = "0.11", default-features = false, optional = true }
+zeroize = { workspace = true, optional = true }
+
+[dev-dependencies]
+hex-literal = "1"
+pkcs8 = { version = "0.11", features = ["pem"] }
+rand = "0.10"
+serde_json = "1.0.132"
+statrs = { version = "0.18", default-features = false }
+
+# Keep upstream lint defaults for the embedded implementation.
+[lints]
+
+[package.metadata.docs.rs]
+all-features = true

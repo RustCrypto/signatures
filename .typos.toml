@@ -2,6 +2,7 @@
 extend-exclude = [
     ".git/",
     "ml-dsa/tests/examples/*",
+    "mithril/src/ml_dsa/tests/examples/*",
 ]
 
 [default]
