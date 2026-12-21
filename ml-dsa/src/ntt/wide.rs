@@ -3,8 +3,10 @@
 //! 32-bit targets keep the pointwise products, because a long multiply takes operand-dependent
 //! time on Cortex-M3.
 
-use crate::algebra::{BaseField, Elem, NttPolynomial};
+use super::{BaseField, NttPolynomial};
 use module_lattice::{Field, Truncate};
+
+type Elem = crate::algebra::Elem;
 
 /// Most terms of [`dot_minus`]. With the offset of a `minus`, the sum is below
 /// `16 q^2 < 16 * 2^46 = 2^50`, the bound of [`reduce`].

@@ -9,34 +9,33 @@
     reason = "conversions between the signed and unsigned forms"
 )]
 
-use crate::algebra::{BaseField, Elem, NttPolynomial};
+use super::{BaseField, NttPolynomial};
 use core::arch::x86_64::{
     __m256i, _mm256_add_epi32, _mm256_add_epi64, _mm256_blend_epi32, _mm256_castps_si256,
-    _mm256_castsi256_ps, _mm256_loadu_si256, _mm256_min_epu32, _mm256_movehdup_ps,
-    _mm256_moveldup_ps, _mm256_mul_epi32, _mm256_mullo_epi32, _mm256_permute2x128_si256,
+    _mm256_castsi256_ps, _mm256_movehdup_ps, _mm256_moveldup_ps, _mm256_mullo_epi32,
     _mm256_permute4x64_epi64, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_srai_epi32,
-    _mm256_srli_epi64, _mm256_sub_epi32, _mm256_sub_epi64, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi64,
+    _mm256_srli_epi64, _mm256_sub_epi32, _mm256_sub_epi64,
 };
 use hybrid_array::{Array, typenum::U256};
 use module_lattice::montgomery::MontgomeryField;
+use module_lattice::simd::{
+    MontgomeryFactor32,
+    avx2::{
+        self as simd, butterfly32 as butterfly, interleave_64 as swap_pairs,
+        multiply_even32 as multiply_even, multiply32 as multiply, swap_halves,
+        widening_multiply32 as widening_multiply,
+    },
+};
+
+use core::arch::x86_64::_mm256_loadu_si256;
+
+type Elem = crate::algebra::Elem;
 
 const Q: i32 = BaseField::MONTGOMERY.q();
 
-/// `q^-1 mod 2^32`.
-const QINV: i32 = BaseField::MONTGOMERY.qinv();
-
-/// `base^exponent mod q`.
-#[allow(clippy::integer_division_remainder_used, reason = "constant")]
-const fn power(base: u64, exponent: u8) -> u64 {
-    let mut out = 1;
-    let mut i = 0;
-    while i < exponent {
-        out = out * base % Q as u64;
-        i += 1;
-    }
-    out
-}
+type Constant = MontgomeryFactor32<8_380_417>;
+type Factor = simd::Factor32<8_380_417>;
+type Factors = simd::PairedFactors32<8_380_417>;
 
 /// `x * 2^32 mod q` in `(-q/2, q/2)`.
 #[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
@@ -47,75 +46,46 @@ const fn to_montgomery(x: u64) -> i32 {
 }
 
 /// `zeta^BitRev8(i) * 2^32 mod q`, centered, for the FIPS 204 `zeta = 1753`.
-#[allow(clippy::cast_possible_truncation, reason = "the index is below 256")]
-const ZETAS: [i32; 256] = {
-    let mut out = [0; 256];
-    let mut i = 0;
-    while i < 256 {
-        out[i] = to_montgomery(power(1753, (i as u8).reverse_bits()));
-        i += 1;
-    }
-    out
-};
+const ZETAS: [i32; 256] = *super::ZETAS.values();
 
 /// `256^-1 mod q`, the final scaling of `NTT^-1`.
 const INVERSE_256: u64 = 8_347_681;
 
 /// The factor of the last layer of `NTT^-1` times `scale`, and `scale`, in Montgomery form.
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-const fn scaling(scale: u64) -> (i32, i32) {
-    let zeta = Q as u64 - power(1753, 128);
-    (to_montgomery(zeta * scale % Q as u64), to_montgomery(scale))
+const fn scaling(scale: u64) -> (Constant, Constant) {
+    // The last butterfly uses the negative of the first forward factor.
+    let zeta = Q as u64 - module_lattice::montgomery::powers::<256>(Q as u64, 1753)[1];
+    (
+        Constant::from_montgomery(to_montgomery(zeta * scale % Q as u64)),
+        Constant::from_montgomery(to_montgomery(scale)),
+    )
 }
-const _: () = assert!(scaling(1).0 == -ZETAS[1]);
+const _: () = assert!(scaling(1).0.value() == -ZETAS[1]);
 
-#[cfg(test)]
-const SCALING: (i32, i32) = scaling(INVERSE_256);
+const SCALING: (Constant, Constant) = scaling(INVERSE_256);
+const _: () = assert!(SCALING.1.value() == super::ZETAS.inverse_scale());
 
 /// The same for `256^-1 * R` with `R = 2^32`, the scaling for an input of `s / R`.
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-const SCALING_R: (i32, i32) =
+const SCALING_R: (Constant, Constant) =
     scaling(INVERSE_256 * BaseField::MONTGOMERY.r_mod_q() as u64 % Q as u64);
 
-/// A factor in Montgomery form and its product with `q^-1 mod 2^32`.
-///
-/// Each factor fills a pair of lanes, so the odd lanes multiply by the factor of the even ones.
-#[derive(Clone, Copy)]
-struct Factor {
-    zeta: __m256i,
-    zeta_qinv: __m256i,
-}
-
-impl Factor {
-    /// Repeats the factor `zeta` in every lane.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    fn splat(zeta: i32) -> Self {
-        Self {
-            zeta: _mm256_set1_epi32(zeta),
-            zeta_qinv: _mm256_set1_epi32(zeta.wrapping_mul(QINV)),
-        }
-    }
-}
-
-/// The factors of the layers of at least a vector, and their products with `q^-1 mod 2^32`.
+/// The factors of the layers of at least a vector, in the transform's order.
 struct Splats {
-    zeta: [i32; 32],
-    zeta_qinv: [i32; 32],
+    factors: [Constant; 32],
 }
 
 impl Splats {
     /// Takes the factors of the NTT, or their negatives for the inverse.
     const fn new(is_inverse: bool) -> Self {
         let mut out = Self {
-            zeta: [0; 32],
-            zeta_qinv: [0; 32],
+            factors: [Constant::from_montgomery(0); 32],
         };
         let mut i = 0;
-        while i < 32 {
+        while i < out.factors.len() {
             let zeta = if is_inverse { -ZETAS[i] } else { ZETAS[i] };
-            out.zeta[i] = zeta;
-            out.zeta_qinv[i] = zeta.wrapping_mul(QINV);
+            out.factors[i] = Constant::from_montgomery(zeta);
             i += 1;
         }
         out
@@ -125,10 +95,7 @@ impl Splats {
     #[inline]
     #[target_feature(enable = "avx2")]
     fn factor(&self, i: usize) -> Factor {
-        Factor {
-            zeta: _mm256_set1_epi32(self.zeta[i]),
-            zeta_qinv: _mm256_set1_epi32(self.zeta_qinv[i]),
-        }
+        Factor::splat(self.factors[i])
     }
 }
 
@@ -137,49 +104,42 @@ const NTT_INVERSE_SPLATS: Splats = Splats::new(true);
 
 /// Factors of a layer shorter than a vector, for one vector or one pair of vectors each.
 struct Lanes<const N: usize> {
-    zeta: [[i32; 8]; N],
-    zeta_qinv: [[i32; 8]; N],
+    factors: [Factors; N],
 }
 
 impl<const N: usize> Lanes<N> {
-    /// Takes for lane `l` of entry `i` the factor `per_entry * i + order[l]` places from `first`:
-    /// upwards, or downwards and negated.
+    /// Takes for lane pair `l` of entry `i` the factor `per_entry * i + order[l]`
+    /// places from `first`: upwards, or downwards and negated.
     const fn new(first: usize, per_entry: usize, order: [usize; 8], is_inverse: bool) -> Self {
         let mut out = Self {
-            zeta: [[0; 8]; N],
-            zeta_qinv: [[0; 8]; N],
+            factors: [const { Factors::new([Constant::from_montgomery(0); 4]) }; N],
         };
         let mut entry = 0;
         while entry < N {
-            let mut lane = 0;
-            while lane < 8 {
-                let offset = entry * per_entry + order[lane];
+            let mut factors = [Constant::from_montgomery(0); 4];
+            let mut pair = 0;
+            while pair < 4 {
+                assert!(order[2 * pair] == order[2 * pair + 1]);
+                let offset = entry * per_entry + order[2 * pair];
                 let zeta = if is_inverse {
                     -ZETAS[first - offset]
                 } else {
                     ZETAS[first + offset]
                 };
-                out.zeta[entry][lane] = zeta;
-                out.zeta_qinv[entry][lane] = zeta.wrapping_mul(QINV);
-                lane += 1;
+                factors[pair] = Constant::from_montgomery(zeta);
+                pair += 1;
             }
+            out.factors[entry] = Factors::new(factors);
             entry += 1;
         }
         out
     }
 
     /// Returns the factors of entry `i`.
-    #[allow(unsafe_code, reason = "loads from references")]
     #[inline]
     #[target_feature(enable = "avx2")]
     fn factor(&self, i: usize) -> Factor {
-        // SAFETY: each reference is valid for eight values.
-        unsafe {
-            Factor {
-                zeta: _mm256_loadu_si256(self.zeta[i].as_ptr().cast()),
-                zeta_qinv: _mm256_loadu_si256(self.zeta_qinv[i].as_ptr().cast()),
-            }
-        }
+        self.factors[i].load()
     }
 }
 
@@ -220,8 +180,7 @@ fn write(out: &mut Array<Elem, U256>, i: usize, v: __m256i) {
 #[inline]
 #[target_feature(enable = "avx2")]
 fn canonical(a: __m256i) -> __m256i {
-    // A negative value is the larger of the two as an unsigned one.
-    _mm256_min_epu32(a, _mm256_add_epi32(a, _mm256_set1_epi32(Q)))
+    simd::canonical32::<8_380_417>(a)
 }
 
 /// Copies the odd lanes to the even ones.
@@ -229,30 +188,6 @@ fn canonical(a: __m256i) -> __m256i {
 #[target_feature(enable = "avx2")]
 fn odd_lanes(a: __m256i) -> __m256i {
     _mm256_castps_si256(_mm256_movehdup_ps(_mm256_castsi256_ps(a)))
-}
-
-/// `multiply` of the portable code on the even lanes. Each product is in the odd lane above,
-/// and the even lanes are zero.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn multiply_even(a: __m256i, b: Factor) -> __m256i {
-    let t = _mm256_mul_epi32(a, b.zeta_qinv);
-    // Both products have the same low half, so the high halves subtract without a borrow.
-    _mm256_sub_epi32(
-        _mm256_mul_epi32(a, b.zeta),
-        _mm256_mul_epi32(t, _mm256_set1_epi32(Q)),
-    )
-}
-
-/// `multiply` of the portable code on eight values.
-///
-/// A 64-bit product exists for every other lane only, so the odd lanes move down first.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn multiply(a: __m256i, b: Factor) -> __m256i {
-    let even = multiply_even(a, b);
-    let odd = multiply_even(odd_lanes(a), b);
-    _mm256_blend_epi32::<0b1010_1010>(odd_lanes(even), odd)
 }
 
 /// `reduce` of the portable code on eight values.
@@ -263,39 +198,11 @@ fn reduce(a: __m256i) -> __m256i {
     _mm256_sub_epi32(a, _mm256_mullo_epi32(t, _mm256_set1_epi32(Q)))
 }
 
-/// `(a + b * zeta, a - b * zeta)`. Values grow by less than `q`.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn butterfly(a: __m256i, b: __m256i, zeta: Factor) -> (__m256i, __m256i) {
-    let t = multiply(b, zeta);
-    (_mm256_add_epi32(a, t), _mm256_sub_epi32(a, t))
-}
-
-/// `(a + b, (a - b) * zeta)`. The sum at most doubles, and the product is in `(-q, q)`.
+/// `(a + b, (a - b) * zeta)`. The sum at most doubles.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn inverse_butterfly(a: __m256i, b: __m256i, zeta: Factor) -> (__m256i, __m256i) {
-    (
-        _mm256_add_epi32(a, b),
-        multiply(_mm256_sub_epi32(a, b), zeta),
-    )
-}
-
-/// Swaps the high half of `a` with the low half of `b`. Its own inverse.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn swap_halves(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (
-        _mm256_permute2x128_si256::<0x20>(a, b),
-        _mm256_permute2x128_si256::<0x31>(a, b),
-    )
-}
-
-/// Swaps the odd pairs of `a` with the even pairs of `b`. Its own inverse.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn swap_pairs(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (_mm256_unpacklo_epi64(a, b), _mm256_unpackhi_epi64(a, b))
+    simd::inverse_butterfly32::<8_380_417, false>(a, b, zeta)
 }
 
 /// Swaps the two middle pairs of `a`. Its own inverse.
@@ -475,7 +382,6 @@ pub(super) fn ntt(input: &Array<Elem, U256>, out: &mut Array<Elem, U256>) {
 }
 
 /// Algorithm 42: `NTT^-1`.
-#[cfg(test)]
 #[target_feature(enable = "avx2")]
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     let mut out = Array::default();
@@ -491,7 +397,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
 #[target_feature(enable = "avx2")]
 fn ntt_inverse_vectors(
     octet: impl Fn(usize) -> __m256i,
-    scaling: (i32, i32),
+    scaling: (Constant, Constant),
     out: &mut Array<Elem, U256>,
 ) {
     // Eight layers take values in `(-q, q)` to at most `256 (q - 1) < 2^31`, in the last layer,
@@ -527,25 +433,12 @@ fn ntt_inverse_vectors(
     }
 }
 
-/// The products of the even lanes and of the odd lanes, at 64 bits.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn widening_multiply(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (
-        _mm256_mul_epi32(a, b),
-        _mm256_mul_epi32(_mm256_srli_epi64::<32>(a), _mm256_srli_epi64::<32>(b)),
-    )
-}
-
 /// `a / R mod q` in `(-q, q)` for the even and the odd lanes `a` of eight 64-bit values with
 /// `|a| < 2^31 q`.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn montgomery_reduce(even: __m256i, odd: __m256i) -> __m256i {
-    let q = _mm256_set1_epi32(Q);
-    let qinv = _mm256_set1_epi32(QINV);
-    let quotient = |a: __m256i| _mm256_sub_epi64(a, _mm256_mul_epi32(_mm256_mul_epi32(a, qinv), q));
-    _mm256_blend_epi32::<0b1010_1010>(_mm256_srli_epi64::<32>(quotient(even)), quotient(odd))
+    simd::montgomery_reduce32::<8_380_417>(even, odd)
 }
 
 /// Accumulate `s = sum_j a[j] * b[j]` over a row of at most 256 terms for coefficients `8 * i`
@@ -581,7 +474,7 @@ pub(super) fn dot_minus(
     b: &[NttPolynomial],
     minus: Option<(&NttPolynomial, &NttPolynomial)>,
 ) -> NttPolynomial {
-    let r2 = Factor::splat(BaseField::MONTGOMERY.r2());
+    let r2 = Factor::splat(const { Constant::from_montgomery(BaseField::MONTGOMERY.r2()) });
     let mut out = NttPolynomial::default();
     for i in 0..32 {
         // For R = 2^32, reducing the sum s gives s/R mod q. Montgomery
@@ -623,7 +516,7 @@ mod tests {
 
     #[target_feature(enable = "avx2")]
     fn check_multiply(inputs: impl Iterator<Item = i32>, zeta: i32) {
-        let factor = Factor::splat(zeta);
+        let factor = Factor::splat(Constant::from_montgomery(zeta));
         let mut inputs = inputs.peekable();
         while inputs.peek().is_some() {
             let values: [i32; 8] = core::array::from_fn(|_| inputs.next().unwrap_or(0));
@@ -632,7 +525,7 @@ mod tests {
             for (a, r) in values.iter().zip(lanes(multiply(a, factor))) {
                 assert_eq!(
                     r,
-                    fqmul::<BaseField>(*a, zeta, zeta.wrapping_mul(QINV)),
+                    fqmul::<BaseField>(*a, zeta, BaseField::MONTGOMERY.qinv_multiple(zeta)),
                     "a = {a}"
                 );
             }
@@ -640,6 +533,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "exhaustive scan; run cargo test -p ml-dsa --release multiply_matches_the_portable_code"
+    )]
     fn multiply_matches_the_portable_code() {
         if !super::super::avx2_cpuid::get() {
             return;
@@ -648,7 +545,7 @@ mod tests {
         let bound = 256 * Q;
         let spread = (-bound..=bound).step_by(4093);
         let edges = [-bound, -Q, -1, 0, 1, Q, bound];
-        let scalings = [SCALING.0, SCALING.1, SCALING_R.0, SCALING_R.1];
+        let scalings = [SCALING.0, SCALING.1, SCALING_R.0, SCALING_R.1].map(Constant::value);
         for zeta in ZETAS.into_iter().chain(scalings) {
             for zeta in [zeta, -zeta] {
                 // SAFETY: the CPU supports AVX2.
@@ -656,7 +553,7 @@ mod tests {
             }
         }
 
-        let largest = ZETAS.into_iter().max().unwrap();
+        let largest = ZETAS.into_iter().max().expect("256 factors");
         // SAFETY: the CPU supports AVX2.
         unsafe { check_multiply(-bound..=bound, largest) };
     }
@@ -669,11 +566,14 @@ mod tests {
         for entry in 0..N {
             let product = lanes(multiply(a, table.factor(entry)));
             for lane in 0..8 {
-                assert_eq!(table.zeta[entry][lane], table.zeta[entry][lane & !1]);
+                assert_eq!(
+                    table.factors[entry].values()[lane],
+                    table.factors[entry].values()[lane & !1]
+                );
                 let expected = fqmul::<BaseField>(
                     values[lane],
-                    table.zeta[entry][lane],
-                    table.zeta_qinv[entry][lane],
+                    table.factors[entry].values()[lane],
+                    table.factors[entry].qinv_multiples()[lane],
                 );
                 assert_eq!(product[lane], expected);
             }
@@ -705,7 +605,12 @@ mod tests {
         // SAFETY: the reference is valid for eight values.
         let x = unsafe { _mm256_loadu_si256(values.as_ptr().cast()) };
         for entry in 0..N {
-            let zeta = |lane: usize| (table.zeta[entry][lane], table.zeta_qinv[entry][lane]);
+            let zeta = |lane: usize| {
+                (
+                    table.factors[entry].values()[lane],
+                    table.factors[entry].qinv_multiples()[lane],
+                )
+            };
             let out = if is_inverse {
                 lanes(inverse_butterfly_adjacent(x, table.factor(entry)))
             } else {

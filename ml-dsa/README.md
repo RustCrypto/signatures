@@ -24,6 +24,15 @@ Three parameter sets (i.e. security levels) are supported:
 Higher categories provide a larger security margin at the cost of larger keys
 and signatures.
 
+## Implementation
+
+Polynomial and vector types, together with reusable modular SIMD operations,
+come from [`module-lattice`]. ML-DSA retains its matrix storage, FIPS 204
+transform schedules, sampling, rounding, and hint operations. Runtime CPU
+detection selects AVX2 transforms and `UseHint` on supported x86-64 processors.
+AArch64 has NEON transforms, and portable implementations remain available for
+other targets.
+
 ## ⚠️ Security Warning
 
 The implementation contained in this crate has never been independently audited!
@@ -61,3 +70,4 @@ dual licensed as above, without any additional terms or conditions.
 [RustCrypto]: https://github.com/RustCrypto
 [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 [CRYSTALS-Dilithium]: https://pq-crystals.org/dilithium/
+[`module-lattice`]: https://github.com/RustCrypto/KEMs/tree/master/module-lattice
