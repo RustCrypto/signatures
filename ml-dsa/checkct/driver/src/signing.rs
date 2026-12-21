@@ -70,13 +70,9 @@ fn commitment<P: MlDsaParams>() {
 
 fn response<P: MlDsaParams>() {
     let mut r0 = secret_vector();
-    let z = signing_steps::response::<P>(
-        &secret_vector(),
-        &mut r0,
-        &NttPolynomial::new(secret_poly().0),
-        &secret_ntt_vector(),
-        &secret_ntt_vector(),
-    );
+    let c_hat = NttPolynomial::new(secret_poly().0);
+    let z = signing_steps::response::<P>(&secret_vector(), &c_hat, &secret_ntt_vector());
+    signing_steps::low_bits::<P>(&mut r0, &c_hat, &secret_ntt_vector());
     // Check both complete norm computations, stopping before rejection branches.
     black_box((
         norm_reaches(&z, P::GAMMA1_MINUS_BETA),
