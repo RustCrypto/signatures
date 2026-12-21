@@ -359,6 +359,43 @@ mod test {
     }
 
     #[test]
+    #[allow(clippy::integer_division_remainder_used, reason = "tests")]
+    fn rej_bounded_coeffs_for_every_acceptance_mask() {
+        for (eta, bound) in [(Eta::Two, 15u8), (Eta::Four, 9u8)] {
+            for mask in 0..=255u8 {
+                // Eight half bytes, accepted where the mask has a bit, between two groups
+                // which are accepted and rejected in turn.
+                let half_byte = |i: usize| {
+                    let (bound, mask) = (usize::from(bound), usize::from(mask));
+                    let value = if mask >> i & 1 == 1 {
+                        (i * 3 + mask) % bound
+                    } else {
+                        bound + (i + mask) % (16 - bound)
+                    };
+                    value as u8
+                };
+                let group: [u8; 4] =
+                    core::array::from_fn(|i| half_byte(2 * i) | half_byte(2 * i + 1) << 4);
+                let mut bytes = [0x4f; 12];
+                bytes[4..8].copy_from_slice(&group);
+
+                for start in [0, 1, 100, 243, 244, 245, 248, 250, 256] {
+                    let mut expected = [Elem::new(0); 256];
+                    let expected_n =
+                        rej_bounded_coeffs_reference(&mut expected, start, &bytes, eta);
+
+                    let mut coeffs = [Elem::new(0); 256];
+                    let n = rej_bounded_coeffs(&mut coeffs, start, &bytes, eta);
+
+                    assert_eq!(n, expected_n, "mask = {mask}, start = {start}");
+                    assert_eq!(coeffs[start..n], expected[start..n], "mask = {mask}");
+                    assert!(coeffs[..start].iter().all(|x| x.0 == 0), "mask = {mask}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn expansions_match_single_instances() {
         fn check<K: ArraySize, L: ArraySize, Gamma1: MaskSamplingSize>(eta: Eta) {
             for n in 0..4u8 {
