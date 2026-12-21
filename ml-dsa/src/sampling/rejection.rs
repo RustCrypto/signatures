@@ -10,7 +10,10 @@
 //!
 //! [FIPS 204]: https://doi.org/10.6028/NIST.FIPS.204
 
-use crate::algebra::{BaseField, Elem};
+use crate::{
+    algebra::{BaseField, Elem},
+    param::Eta,
+};
 use module_lattice::Field;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -78,6 +81,29 @@ pub(super) fn rej_ntt_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8
     };
 
     rej_ntt_coeffs_portable(coeffs, n, bytes)
+}
+
+/// Append the coefficients of leading four-byte groups of `bytes` to
+/// `coeffs[n..]` where a SIMD backend is available, returning the new count
+/// and the number of bytes consumed (FIPS 204, Algorithm 31, steps 4-16).
+///
+/// The caller completes the filter from `bytes[consumed..]`. Slots at or past
+/// the returned count may contain rejected candidates.
+#[allow(unused_variables, reason = "only SIMD backends read the input")]
+pub(super) fn rej_bounded_coeffs_simd(
+    coeffs: &mut [Elem; 256],
+    n: usize,
+    bytes: &[u8],
+    eta: Eta,
+) -> (usize, usize) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if n <= coeffs.len() && avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 and POPCNT support was detected above.
+        return unsafe { avx2::rej_bounded_coeffs(coeffs, n, bytes, eta) };
+    }
+
+    (n, 0)
 }
 
 /// Complete the filter with individual three-byte candidates.
