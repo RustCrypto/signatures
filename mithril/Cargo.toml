@@ -27,7 +27,7 @@ hybrid-array.workspace = true
 num-traits = { version = "0.2", default-features = false }
 sha3 = { version = "0.11", default-features = false }
 signature = { version = "3", default-features = false, features = ["digest"] }
-hashbrown = "0.16"
+hashbrown = "0.17"
 rand_core = "0.10"
 thiserror = { version = "2", default-features = false }
 serde = { version = "1.0.215", features = ["derive"] }
