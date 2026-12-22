@@ -27,7 +27,7 @@ use hybrid_array::{
     },
     Array,
 };
-use sha3::Shake256;
+use shake::Shake256;
 use signature::{DigestSigner, DigestVerifier, MultipartSigner, MultipartVerifier, Signer};
 
 #[cfg(feature = "rand_core")]

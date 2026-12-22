@@ -25,13 +25,11 @@ pkcs8 = ["dep:const-oid", "dep:pkcs8"]
 [dependencies]
 hybrid-array.workspace = true
 num-traits = { version = "0.2", default-features = false }
-sha3 = { version = "0.11", default-features = false }
+shake.workspace = true
 signature = { version = "3", default-features = false, features = ["digest"] }
-hashbrown = "0.16"
 rand_core = "0.10"
 thiserror = { version = "2", default-features = false }
 serde = { version = "1.0.215", features = ["derive"] }
-postcard = { version = "1.0", features = ["alloc"] }
 hex = { version = "0.4", features = ["serde"] }
 
 # optional dependencies
@@ -44,7 +42,7 @@ hex-literal = "1"
 pkcs8 = { version = "0.11", features = ["pem"] }
 rand = "0.10"
 serde_json = "1.0.132"
-statrs = { version = "0.18", default-features = false }
+statrs = { version = "0.19", default-features = false }
 
 # Keep upstream lint defaults for the embedded implementation.
 [lints]

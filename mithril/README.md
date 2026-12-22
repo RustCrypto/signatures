@@ -19,9 +19,6 @@ This crate imports the signing code from [Tectonic Labs] at
 original embedded ML-DSA and module-lattice implementations. The package
 name is `mithril`. The public modules retain their original names.
 
-Version `0.0.0` is an unreleased placeholder. The first release will receive
-its own version bump.
-
 ## Usage
 
 - `mithril::thml_dsa::SigningParticipant` drives a participant through

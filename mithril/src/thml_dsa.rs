@@ -1,4 +1,9 @@
 //! Threshold ML-DSA implementation.
+//!
+//! The caller chooses the transport and Serde format for [`Round1BroadcastData`],
+//! [`Round2BroadcastData`], [`Round3BroadcastData`], and [`SigningOutput`].
+//! Human-readable formats encode byte fields as lowercase hexadecimal strings.
+//! Other formats receive the original byte arrays and vectors.
 
 use crate::ml_dsa::crypto::H;
 use crate::ml_dsa::sampling::{expand_a, expand_s};
@@ -8,11 +13,11 @@ use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Seed, VerifyingKey};
 use crate::ml_dsa::algebra::{AlgebraExt, NttMatrix, NttVector, Vector};
 use crate::ml_dsa::ntt::{Ntt, NttInverse};
 use crate::ml_dsa::param::SamplingSize;
-use hashbrown::HashMap;
 use hybrid_array::{
     typenum::{Unsigned, U6},
     Array,
 };
+use std::collections::HashMap;
 
 mod data;
 mod error;
