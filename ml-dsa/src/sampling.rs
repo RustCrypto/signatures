@@ -97,8 +97,9 @@ fn rej_ntt_poly(rho: &[u8], r: u8, s: u8) -> NttPolynomial {
 /// (Algorithm 31, steps 4 to 16).
 ///
 /// May write a rejected candidate to the slot at the returned count.
-fn rej_bounded_coeffs(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8], eta: Eta) -> usize {
-    let mut bytes = bytes.iter();
+fn rej_bounded_coeffs(coeffs: &mut [Elem; 256], n: usize, bytes: &[u8], eta: Eta) -> usize {
+    let (mut n, consumed) = rejection::rej_bounded_coeffs_simd(coeffs, n, bytes, eta);
+    let mut bytes = bytes[consumed..].iter();
 
     // While two slots are free, each candidate is stored and the count advances only if it is
     // accepted, so the loop has no branch on a candidate.
@@ -352,6 +353,43 @@ mod test {
                     assert_eq!(n, expected_n, "start = {start}");
                     assert_eq!(coeffs[start..n], expected[start..n], "start = {start}");
                     assert!(coeffs[..start].iter().all(|x| x.0 == 0), "start = {start}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::integer_division_remainder_used, reason = "tests")]
+    fn rej_bounded_coeffs_for_every_acceptance_mask() {
+        for (eta, bound) in [(Eta::Two, 15u8), (Eta::Four, 9u8)] {
+            for mask in 0..=255u8 {
+                // Eight half bytes, accepted where the mask has a bit, between two groups
+                // which are accepted and rejected in turn.
+                let half_byte = |i: usize| {
+                    let (bound, mask) = (usize::from(bound), usize::from(mask));
+                    let value = if mask >> i & 1 == 1 {
+                        (i * 3 + mask) % bound
+                    } else {
+                        bound + (i + mask) % (16 - bound)
+                    };
+                    value as u8
+                };
+                let group: [u8; 4] =
+                    core::array::from_fn(|i| half_byte(2 * i) | half_byte(2 * i + 1) << 4);
+                let mut bytes = [0x4f; 12];
+                bytes[4..8].copy_from_slice(&group);
+
+                for start in [0, 1, 100, 243, 244, 245, 248, 250, 256] {
+                    let mut expected = [Elem::new(0); 256];
+                    let expected_n =
+                        rej_bounded_coeffs_reference(&mut expected, start, &bytes, eta);
+
+                    let mut coeffs = [Elem::new(0); 256];
+                    let n = rej_bounded_coeffs(&mut coeffs, start, &bytes, eta);
+
+                    assert_eq!(n, expected_n, "mask = {mask}, start = {start}");
+                    assert_eq!(coeffs[start..n], expected[start..n], "mask = {mask}");
+                    assert!(coeffs[..start].iter().all(|x| x.0 == 0), "mask = {mask}");
                 }
             }
         }
