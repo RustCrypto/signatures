@@ -4,7 +4,7 @@
 //! Its odd powers are the 256 distinct roots of X^256 + 1. Evaluating at
 //! those roots turns polynomial multiplication into 256 field products.
 
-use crate::ml_dsa::algebra::{BaseField, NttMatrix, NttPolynomial, NttVector, Polynomial};
+use crate::algebra::{BaseField, NttMatrix, NttPolynomial, NttVector, Polynomial};
 use hybrid_array::{Array, ArraySize};
 pub use module_lattice::ntt::{Ntt, NttInverse};
 use module_lattice::{
@@ -73,7 +73,7 @@ mod test {
         Array,
     };
 
-    use crate::ml_dsa::algebra::*;
+    use crate::algebra::*;
 
     // Check the transform against independent schoolbook multiplication.
     // Reducing modulo X^256 + 1 negates each term crossing degree 256.

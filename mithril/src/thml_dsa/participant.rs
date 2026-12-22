@@ -1,7 +1,5 @@
 //! SigningParticipant - State machine for threshold signing protocol
 
-use crate::ml_dsa::param::SignatureParams;
-use crate::ml_dsa::{MlDsaParams, VerifyingKey};
 use crate::thml_dsa::aggregate::aggregate;
 use crate::thml_dsa::round1::round1;
 use crate::thml_dsa::round2::round2;
@@ -10,6 +8,7 @@ use crate::thml_dsa::{
     Round1BroadcastData, Round1State, Round2BroadcastData, Round2State, Round3BroadcastData,
     SigningError, SigningOutput, SigningParams, ThresholdParams, ThresholdSigningKey,
 };
+use crate::{AggregationKey, MlDsaParams};
 use rand_core::CryptoRng;
 use std::collections::BTreeMap;
 
@@ -54,7 +53,7 @@ pub struct SigningParticipant<P: MlDsaParams, R: CryptoRng> {
 
 impl<P, R> SigningParticipant<P, R>
 where
-    P: MlDsaParams + SignatureParams,
+    P: MlDsaParams,
     R: CryptoRng,
 {
     /// Create a new signing participant
@@ -163,7 +162,7 @@ where
                 Ok(SigningRoundOutput::Round3(broadcast))
             }
             SigningRound::Aggregation => {
-                // Aggregation is done externally with the verifying key
+                // The coordinator combines the responses with its aggregation key.
                 self.round = SigningRound::Complete;
                 Ok(SigningRoundOutput::ReadyForAggregation)
             }
@@ -223,10 +222,10 @@ where
         self.round = SigningRound::Complete;
     }
 
-    /// Aggregate responses and generate signature (requires verifying key)
+    /// Combine the responses using the group's public [`AggregationKey`].
     pub fn aggregate_with_key(
         &mut self,
-        pk: &VerifyingKey<P>,
+        pk: &AggregationKey<P>,
     ) -> Result<SigningOutput, SigningError> {
         if self.round != SigningRound::Aggregation {
             return Err(SigningError::WrongRound);

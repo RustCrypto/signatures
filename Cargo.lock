@@ -747,21 +747,18 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "mithril"
 version = "0.0.1"
 dependencies = [
- "const-oid",
  "criterion",
  "hex",
  "hex-literal",
  "hybrid-array",
+ "ml-dsa",
  "module-lattice",
- "pkcs8",
  "rand 0.10.5",
  "rand_core 0.10.1",
  "serde",
  "serde_json",
  "shake",
- "signature",
  "thiserror",
- "zeroize",
 ]
 
 [[package]]

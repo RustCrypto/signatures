@@ -1,13 +1,10 @@
 //! Recover partial secret shares for threshold signing
 
-use crate::ml_dsa::algebra::NttVector;
-use crate::ml_dsa::{MlDsaParams, ParameterSet};
+use crate::algebra::NttVector;
 use crate::thml_dsa::{SigningError, ThresholdParams, ThresholdSigningKey};
+use crate::MlDsaParams;
 
-type ShareVectors<P> = (
-    NttVector<<P as ParameterSet>::L>,
-    NttVector<<P as ParameterSet>::K>,
-);
+type ShareVectors<L, K> = (NttVector<L>, NttVector<K>);
 
 /// Recover partial secret for the active signer set
 /// Uses hardcoded sharing patterns from Go implementation
@@ -15,7 +12,7 @@ pub fn recover_share<P: MlDsaParams>(
     sk: &ThresholdSigningKey<P>,
     active_signers: u8,
     params: &ThresholdParams,
-) -> Result<ShareVectors<P>, SigningError> {
+) -> Result<ShareVectors<P::L, P::K>, SigningError> {
     // Base case: when the party has only one share to use
     if params.T == 1 || params.T == params.N {
         let share = sk

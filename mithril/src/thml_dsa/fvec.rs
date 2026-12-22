@@ -2,7 +2,7 @@
 //!
 //! This module provides a float64-based vector type used for hyperball sampling
 //! and rejection sampling in the threshold signing protocol.
-use crate::ml_dsa::algebra::{BaseField, Elem, Field, Vector};
+use crate::algebra::{BaseField, Elem, Field, Vector};
 use crate::MlDsaParams;
 use hybrid_array::typenum::Unsigned;
 

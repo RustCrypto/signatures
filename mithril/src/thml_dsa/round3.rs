@@ -2,14 +2,17 @@
 //!
 //! For more details, refer to [Figure 6](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
-use crate::ml_dsa::algebra::{add_assign, AlgebraExt, Elem, Polynomial, Vector};
-use crate::ml_dsa::crypto::H;
-use crate::ml_dsa::ntt::{Ntt, NttInverse};
-use crate::ml_dsa::param::SignatureParams;
-use crate::ml_dsa::sampling::sample_in_ball;
-use crate::ml_dsa::util::B64;
-use crate::ml_dsa::MlDsaParams;
-use crate::ml_dsa::MuBuilder;
+use super::round1::commitment_hash;
+use crate::algebra::{add_assign, copy_coefficients, high_bits, Elem, Polynomial, Vector};
+use crate::ntt::{Ntt, NttInverse};
+use crate::sampling::sample_in_ball;
+use crate::MlDsaParams;
+use crate::B64;
+use shake::{
+    digest::{ExtendableOutput, Update},
+    Shake256,
+};
+
 use crate::thml_dsa::fvec::FVec;
 use crate::thml_dsa::recover::recover_share;
 use crate::thml_dsa::{
@@ -84,15 +87,23 @@ pub fn aggregate_commitments<P: MlDsaParams>(
     Ok(sums)
 }
 
-/// Computes `mu = H(tr || 0x00 || ctx_len || ctx || msg)` per FIPS 204.
-///
-/// Returns an error when `ctx.len() > 255`.
-pub fn compute_mu_from_tr(tr: &B64, msg: &[u8], ctx: &[u8]) -> Result<B64, SigningError> {
-    if ctx.len() > 255 {
-        return Err(SigningError::ContextLengthTooLong);
-    }
-
-    Ok(MuBuilder::new(tr, ctx).message(&[msg]))
+/// FIPS 204, Algorithm 7. Hash the message representative and the
+/// encoded high bits of the joint commitment. Signers and the coordinator
+/// must derive the same challenge for the same candidate.
+pub(super) fn challenge<P: MlDsaParams>(
+    mu: &B64,
+    w: &Vector<P::K>,
+) -> (Vector<P::K>, Array<u8, P::Lambda>) {
+    let w1 = Vector::new(Array::from_fn(|i| {
+        Polynomial::new(Array::from_fn(|j| high_bits::<P::TwoGamma2>(w.0[i].0[j])))
+    }));
+    let packed = P::encode_w1(&copy_coefficients(&w1));
+    let mut c_tilde = Array::default();
+    Shake256::default()
+        .chain(mu)
+        .chain(packed)
+        .finalize_xof_into(&mut c_tilde);
+    (w1, c_tilde)
 }
 
 /// Process Round 3: compute responses
@@ -105,10 +116,7 @@ pub fn round3<P>(
     signing_params: &SigningParams,
 ) -> Result<Round3BroadcastData, SigningError>
 where
-    P: MlDsaParams + SignatureParams,
-    P::K: Unsigned,
-    P::L: Unsigned,
-    P::ZSize: Unsigned,
+    P: MlDsaParams,
 {
     // Check if there are enough signers and this party is allowed
     let signer_count = signing_params.active_signers.count_ones();
@@ -133,22 +141,14 @@ where
             .commitment_hashes
             .get(&msg.sender)
             .ok_or(SigningError::InvalidState)?;
-        let computed_hash = {
-            let mut h = [0u8; 32];
-            H::default()
-                .absorb(&sk.tr)
-                .absorb(&[msg.sender])
-                .absorb(&msg.w_packed)
-                .squeeze(&mut h);
-            h
-        };
+        let computed_hash = commitment_hash(&sk.tr, msg.sender, &msg.w_packed);
         if computed_hash != *stored_hash {
             return Err(SigningError::CommitmentHashMismatch);
         }
     }
 
     // Step 6: compute mu = H(tr || 0x00 || ctx_len || ctx || msg)
-    let mu = compute_mu_from_tr(&sk.tr, &signing_params.message, &signing_params.context)?;
+    let mu = sk.aggregation_key.compute_mu(signing_params)?;
 
     // Step 7: aggregate commitments: w_final[i] = Σ w[i] from all parties
     let w_finals = aggregate_commitments::<P>(round2_msgs, params)?;
@@ -160,7 +160,7 @@ where
     // keep a zero `z` encoding so aggregation stays aligned per index `i`.
     let k_iterations = params.K as usize;
     let slot = P::ZSize::USIZE;
-    let z_zero = P::encode_z(&Vector::<P::L>::default());
+    let z_zero = P::encode_z(&Default::default());
     let mut responses = vec![0u8; k_iterations * slot];
     for i in 0..k_iterations {
         responses[i * slot..(i + 1) * slot].copy_from_slice(z_zero.as_slice());
@@ -168,17 +168,7 @@ where
 
     // For each K iteration
     for i in 0..k_iterations {
-        // Step 8: decompose w into (w1, w0) using Decompose with TwoGamma2 (not Power2Round)
-        // Use high_bits which internally uses decompose with TwoGamma2
-        let w1 = w_finals[i].high_bits::<P::TwoGamma2>();
-
-        // Step 9: compute c_tilde = H(mu || w1_packed)
-        let w1_packed = P::encode_w1(&w1);
-        let mut c_tilde: Array<u8, P::Lambda> = Array::default();
-        H::default()
-            .absorb(&mu)
-            .absorb(&w1_packed)
-            .squeeze(&mut c_tilde);
+        let (_, c_tilde) = challenge::<P>(&mu, &w_finals[i]);
 
         // Step 10: sample c = SampleInBall(c_tilde, TAU)
         let c_poly = sample_in_ball(&c_tilde, P::TAU);
@@ -214,7 +204,7 @@ where
         // Round to integer vectors
         let (z, _) = z_float.round_to_vectors();
 
-        let z_packed = P::encode_z(&z);
+        let z_packed = P::encode_z(&copy_coefficients(&z));
         responses[i * slot..(i + 1) * slot].copy_from_slice(z_packed.as_slice());
     }
 
@@ -227,15 +217,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ml_dsa::param::SignatureParams;
-    use crate::ml_dsa::util::B32;
-    use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
     use crate::thml_dsa::round1::round1;
     use crate::thml_dsa::round2::round2;
     use crate::thml_dsa::ThmldsaVariantMarker;
     use crate::thml_dsa::{
         get_threshold_params_for_type, threshold_keygen_from_seed, SigningParams,
     };
+    use crate::B32;
+    use crate::{MlDsa44, MlDsa65, MlDsa87};
 
     #[test]
     fn test_round3_runs_mldsa44() {
@@ -284,7 +273,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(round3_broadcast.sender, sk.id);
-        let expected_len = (params.K as usize) * <P as SignatureParams>::ZSize::USIZE;
+        let expected_len = (params.K as usize) * P::ZSize::USIZE;
         assert_eq!(round3_broadcast.responses.len(), expected_len);
     }
 }

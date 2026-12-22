@@ -56,7 +56,11 @@ fn bench<P: ThmldsaVariantMarker>(c: &mut Criterion, variant: &str, t: u8, n: u8
                 result => result.unwrap(),
             };
             let signature = Signature::<P>::try_from(output.signature.as_slice()).unwrap();
-            assert!(pk.verify_with_context(&signing.message, &signing.context, &signature));
+            assert!(pk.verifying_key().verify_with_context(
+                &signing.message,
+                &signing.context,
+                &signature
+            ));
             Some((messages1, states1, messages2, states2, messages3, signature))
         })
         .expect("no valid signature in 64 attempts");
@@ -96,7 +100,7 @@ fn bench<P: ThmldsaVariantMarker>(c: &mut Criterion, variant: &str, t: u8, n: u8
     });
     group.bench_function("verify", |b| {
         b.iter(|| {
-            assert!(pk.verify_with_context(
+            assert!(pk.verifying_key().verify_with_context(
                 &signing.message,
                 &signing.context,
                 black_box(&signature)

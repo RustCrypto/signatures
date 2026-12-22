@@ -1,8 +1,11 @@
-use crate::ml_dsa::crypto::H;
-use crate::ml_dsa::util::B64;
 use crate::MlDsaParams;
+use crate::B64;
 use core::f64::consts::PI;
 use hybrid_array::typenum::Unsigned;
+use shake::{
+    digest::{ExtendableOutput, Update},
+    Shake256,
+};
 use std::array::TryFromSliceError;
 
 /// Sample a vector uniformly from the hyperball surface of given radius.
@@ -38,14 +41,14 @@ pub fn sample_hyperball<P: MlDsaParams>(
     let num_samples = total_coeffs + 2; // +2 for Box–Muller pairing
 
     // SHAKE-256 setup
-    let mut h = H::default()
-        .absorb(b"H")
-        .absorb(rhop.as_ref())
-        .absorb(&nonce.to_le_bytes());
+    let h = Shake256::default()
+        .chain(b"H")
+        .chain(rhop)
+        .chain(nonce.to_le_bytes());
 
     // ( N * (k_size + l_size) + 2 ) * 8 is divisible by 16, so we can use chunks_exact
     let mut buf = vec![0u8; num_samples * 8];
-    h.squeeze(&mut buf);
+    h.finalize_xof_into(&mut buf);
 
     let mut samples = vec![0.0f64; total_coeffs]; // N * (k_size + l_size)
     let mut sq = 0.0f64;
@@ -113,7 +116,7 @@ pub fn sample_hyperball<P: MlDsaParams>(
 #[allow(clippy::cast_possible_truncation)]
 mod test {
     use super::*;
-    use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
+    use crate::{MlDsa44, MlDsa65, MlDsa87};
 
     #[test]
     fn sample_hyperball_runs() {

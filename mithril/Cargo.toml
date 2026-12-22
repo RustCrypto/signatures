@@ -12,30 +12,23 @@ repository = "https://github.com/RustCrypto/signatures"
 categories = ["algorithms", "cryptography"]
 keywords = ["mpc", "threshold-signatures", "tss", "mithril", "ml-dsa"]
 readme = "README.md"
-# Retain the embedded snapshots in Git. Cargo does not discover these as tests or benches.
-exclude = ["src/ml_dsa/benches/", "src/ml_dsa/tests/"]
 
 [features]
 default = ["rand_core", "alloc", "pkcs8"]
-zeroize = ["dep:zeroize", "hybrid-array/zeroize", "module-lattice/zeroize"]
-rand_core = ["signature/rand_core"]
-alloc = ["pkcs8?/alloc"]
-pkcs8 = ["dep:const-oid", "dep:pkcs8"]
+zeroize = ["ml-dsa/zeroize"]
+rand_core = ["ml-dsa/rand_core"]
+alloc = ["ml-dsa/alloc"]
+pkcs8 = ["ml-dsa/pkcs8"]
 
 [dependencies]
 hybrid-array.workspace = true
+ml-dsa = { version = "0.1.3", default-features = false }
 module-lattice.workspace = true
 shake.workspace = true
-signature = { version = "3", default-features = false, features = ["digest"] }
 rand_core = "0.10"
 thiserror = { version = "2", default-features = false }
 serde = "1.0.215"
 hex = "0.4"
-
-# optional dependencies
-const-oid = { version = "0.10", features = ["db"], optional = true }
-pkcs8 = { version = "0.11", default-features = false, optional = true }
-zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
@@ -47,7 +40,7 @@ serde_json = "1.0.132"
 name = "mithril"
 harness = false
 
-# Keep upstream lint defaults for the embedded implementation.
+# Keep upstream lint defaults for the imported threshold protocol.
 [lints]
 
 [package.metadata.docs.rs]
