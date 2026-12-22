@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Add Criterion benchmarks for threshold key generation, each signing
+  round, aggregation, and verification for all three ML-DSA parameter
+  sets with 2-of-3 and 3-of-5 signing groups.
+
 ### Changed
 
+- Replace the embedded module-lattice implementation with the shared
+  `module-lattice` crate, including its Montgomery NTT. Keep the original
+  `ml_dsa::module_lattice` paths as re-exports.
+- Accumulate matrix products by row and decode commitments one candidate
+  at a time. Keep the existing 23-bit commitment encoding.
 - Use the workspace `shake` dependency. The public `MuBuilder`, `compute_mu`,
   and digest signing and verification APIs now use `shake::Shake256` in
   place of `sha3::Shake256`.

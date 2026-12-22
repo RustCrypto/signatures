@@ -2,7 +2,7 @@
 //!
 //! For more details, refer to [Figure 6](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
-use crate::ml_dsa::algebra::{AlgebraExt, Elem, Vector};
+use crate::ml_dsa::algebra::{add_assign, AlgebraExt, Elem, Polynomial, Vector};
 use crate::ml_dsa::crypto::H;
 use crate::ml_dsa::ntt::{Ntt, NttInverse};
 use crate::ml_dsa::param::SignatureParams;
@@ -16,62 +16,50 @@ use crate::thml_dsa::{
     Round1State, Round2BroadcastData, Round2State, Round3BroadcastData, SigningError,
     SigningParams, ThresholdParams, ThresholdSigningKey,
 };
-use hybrid_array::typenum::Unsigned;
+use hybrid_array::typenum::{Unsigned, U23};
 use hybrid_array::Array;
+use module_lattice::EncodedPolynomial;
 use std::collections::BTreeSet;
 
-/// Unpack w vectors from bytes (reverse of pack_w in round1.rs)
-/// Each polynomial is 23 bits per coefficient, 256 coefficients = 736 bytes
+/// Decode a commitment polynomial in the little-endian format of `round1::pack_w`.
+///
+/// Eight 23-bit coefficients occupy exactly 23 bytes. This exceeds the
+/// shared encoder's 128-bit packing group, so use its polynomial layout
+/// and extract each coefficient from a four-byte window.
+fn unpack_polynomial(bytes: &EncodedPolynomial<U23>) -> Polynomial {
+    let mut poly = Polynomial::default();
+    let (blocks, _) = bytes.as_chunks::<23>();
+    let (groups, _) = poly.0.as_chunks_mut::<8>();
+
+    for (group, block) in groups.iter_mut().zip(blocks) {
+        for (i, coeff) in group.iter_mut().enumerate() {
+            // Coefficient i starts at bit 23*i. For the last coefficient,
+            // start at byte 19 instead of 20 to stay inside the block.
+            // Its nine-bit shift leaves exactly 23 bits in the word.
+            let bit = 23 * i;
+            let offset = (bit / 8).min(19);
+            let window = block[offset..].first_chunk::<4>().expect("offset <= 19");
+            let word = u32::from_le_bytes(*window);
+            *coeff = Elem::new((word >> (bit - 8 * offset)) & 0x7f_ffff);
+        }
+    }
+    poly
+}
+
+/// Borrow the packed polynomials and decode one candidate at a time.
 fn unpack_w<P: MlDsaParams>(
     buf: &[u8],
-    k_iterations: usize,
-) -> Result<Vec<Vector<P::K>>, SigningError>
-where
-    P::K: Unsigned,
-{
-    const POLY_Q_SIZE: usize = (23 * 256) / 8; // 736 bytes per polynomial
-    let single_commitment_size = P::K::USIZE * POLY_Q_SIZE;
-    let expected_size = k_iterations * single_commitment_size;
-
-    if buf.len() < expected_size {
-        return Err(SigningError::InvalidState);
-    }
-
-    let mut ws = Vec::with_capacity(k_iterations);
-    let mut offset = 0;
-
-    for _ in 0..k_iterations {
-        let mut w = Vector::<P::K>::default();
-
-        for poly in w.0.iter_mut() {
-            let mut v: u32 = 0;
-            let mut j: u32 = 0;
-            let mut k: usize = 0;
-
-            for coeff in poly.0.iter_mut() {
-                // Read bytes until we have 23 bits
-                while j < 23 {
-                    if offset + k >= buf.len() {
-                        return Err(SigningError::InvalidState);
-                    }
-                    v |= (buf[offset + k] as u32) << j;
-                    j += 8;
-                    k += 1;
-                }
-
-                // Extract 23 bits
-                *coeff = Elem::new(v & ((1 << 23) - 1));
-                v >>= 23;
-                j -= 23;
-            }
-
-            offset += POLY_Q_SIZE;
-        }
-
-        ws.push(w);
-    }
-
-    Ok(ws)
+    iterations: usize,
+) -> Result<impl Iterator<Item = Vector<P::K>> + '_, SigningError> {
+    // Each candidate has P::K polynomials. Check the entire prefix before
+    // consuming any of it, retaining the original handling of trailing bytes.
+    let (polys, _) = EncodedPolynomial::<U23>::slice_as_chunks(buf);
+    let polys = polys
+        .get(..iterations * P::K::USIZE)
+        .ok_or(SigningError::InvalidState)?;
+    Ok(polys
+        .chunks_exact(P::K::USIZE)
+        .map(|row| Vector::new(Array::from_fn(|i| unpack_polynomial(&row[i])))))
 }
 
 /// Sum the parties' commitments separately for each signing attempt.
@@ -79,25 +67,21 @@ pub fn aggregate_commitments<P: MlDsaParams>(
     round2_msgs: &[Round2BroadcastData],
     params: &ThresholdParams,
 ) -> Result<Vec<Vector<P::K>>, SigningError> {
-    let k_iterations = params.K as usize;
+    let iterations = usize::from(params.K);
+    let (first, rest) = round2_msgs
+        .split_first()
+        .ok_or(SigningError::NotEnoughSigners)?;
 
-    if round2_msgs.is_empty() {
-        return Err(SigningError::NotEnoughSigners);
-    }
-
-    // Unpack first message to get the structure
-    let first_ws = unpack_w::<P>(&round2_msgs[0].w_packed, k_iterations)?;
-    let mut w_finals = first_ws;
-
-    // Aggregate remaining messages
-    for msg in round2_msgs.iter().skip(1) {
-        let ws = unpack_w::<P>(&msg.w_packed, k_iterations)?;
-        for (w_final, w) in w_finals.iter_mut().zip(ws.iter()) {
-            *w_final = &*w_final + w;
+    // Keep one vector per slot and add each subsequent sender's contribution
+    // as it is decoded. This avoids a second allocation of all K vectors.
+    let mut sums: Vec<_> = unpack_w::<P>(&first.w_packed, iterations)?.collect();
+    for msg in rest {
+        let commitments = unpack_w::<P>(&msg.w_packed, iterations)?;
+        for (sum, w) in sums.iter_mut().zip(commitments) {
+            add_assign(sum, &w);
         }
     }
-
-    Ok(w_finals)
+    Ok(sums)
 }
 
 /// Computes `mu = H(tr || 0x00 || ctx_len || ctx || msg)` per FIPS 204.

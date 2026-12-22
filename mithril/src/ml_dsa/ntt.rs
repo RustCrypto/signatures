@@ -1,148 +1,66 @@
-use crate::ml_dsa::module_lattice::algebra::Field;
-use crate::ml_dsa::module_lattice::encode::ArraySize;
-use core::ops::Mul;
+//! ML-DSA's number-theoretic transform (FIPS 204, Algorithms 41, 42, and 45).
+//!
+//! In the field modulo q = 8,380,417, the element 1753 has order 512.
+//! Its odd powers are the 256 distinct roots of X^256 + 1. Evaluating at
+//! those roots turns polynomial multiplication into 256 field products.
 
-use crate::ml_dsa::algebra::{BaseField, Elem, NttPolynomial, NttVector, Polynomial, Vector};
-
-// Since the powers of zeta used in the NTT and MultiplyNTTs are fixed, we use pre-computed tables
-// to avoid the need to compute the exponetiations at runtime.
-//
-//   ZETA_POW_BITREV[i] = zeta^{BitRev_8(i)}
-//
-// Note that the const environment here imposes some annoying conditions.  Because operator
-// overloading can't be const, we have to do all the reductions here manually.  Because `for` loops
-// are forbidden in `const` functions, we do them manually with `while` loops.
-//
-// The values computed here match those provided in Appendix B of FIPS 204.
-#[allow(clippy::cast_possible_truncation)]
-#[allow(clippy::as_conversions)]
-#[allow(clippy::integer_division_remainder_used)]
-const ZETA_POW_BITREV: [Elem; 256] = {
-    const ZETA: u64 = 1753;
-    const fn bitrev8(x: usize) -> usize {
-        (x as u8).reverse_bits() as usize
-    }
-
-    // Compute the powers of zeta
-    let mut pow = [Elem::new(0); 256];
-    let mut i = 0;
-    let mut curr = 1u64;
-    while i < 256 {
-        pow[i] = Elem::new(curr as u32);
-        i += 1;
-        curr = (curr * ZETA) % BaseField::QL;
-    }
-
-    // Reorder the powers according to bitrev8
-    // Note that entry 0 is left as zero, in order to match the `zetas` array in the
-    // specification.
-    let mut pow_bitrev = [Elem::new(0); 256];
-    let mut i = 1;
-    while i < 256 {
-        pow_bitrev[i] = pow[bitrev8(i)];
-        i += 1;
-    }
-    pow_bitrev
+use crate::ml_dsa::algebra::{BaseField, NttMatrix, NttPolynomial, NttVector, Polynomial};
+use hybrid_array::{Array, ArraySize};
+pub use module_lattice::ntt::{Ntt, NttInverse};
+use module_lattice::{
+    montgomery::{self, MontgomeryField, Params, Zetas},
+    ntt::NttField,
+    Field, FullySplitNtt, MultiplyNtt,
 };
 
-/// Trait for computing the Number Theoretic Transform.
-pub trait Ntt {
-    /// The output type after applying NTT.
-    type Output;
-    /// Compute the NTT of this value.
-    fn ntt(&self) -> Self::Output;
-}
+impl MontgomeryField for BaseField {
+    type Lane = i32;
+    const MONTGOMERY: Params<i32> = Params::<i32>::new(Self::Q);
 
-impl Ntt for Polynomial {
-    type Output = NttPolynomial;
-
-    // Algorithm 41 NTT
-    fn ntt(&self) -> Self::Output {
-        let mut w = self.0;
-
-        let mut m = 0;
-        for len in [128, 64, 32, 16, 8, 4, 2, 1] {
-            for start in (0..256).step_by(2 * len) {
-                m += 1;
-                let z = ZETA_POW_BITREV[m];
-
-                for j in start..(start + len) {
-                    let t = z * w[j + len];
-                    w[j + len] = w[j] - t;
-                    w[j] = w[j] + t;
-                }
-            }
-        }
-
-        NttPolynomial::new(w)
+    // The transform supplies |a| < 9q. Round a / 2^23 to the nearest
+    // integer t. Since q = 2^23 - 8191 and |t| <= 9, the remainder satisfies
+    // |a - t*q| <= 2^22 + 9*8191 < q, as required before canonicalization.
+    fn reduce(a: i32) -> i32 {
+        let t = (a + (1 << 22)) >> 23;
+        a - montgomery::wrapping_mul_u32(t.cast_unsigned(), Self::Q).cast_signed()
     }
 }
 
-impl<K: ArraySize> Ntt for Vector<K> {
-    type Output = NttVector<K>;
+// The shared table puts the powers of 1753 in the bit-reversed order
+// of FIPS 204, Appendix B, and includes the inverse transform's scale.
+const ZETAS: Zetas<i32, 256> = Zetas::<i32, 256>::new(BaseField::MONTGOMERY, 1753);
 
-    fn ntt(&self) -> Self::Output {
-        NttVector::new(self.0.iter().map(Polynomial::ntt).collect())
+impl NttField for BaseField {
+    fn forward(f: &Polynomial) -> NttPolynomial {
+        NttPolynomial::new(montgomery::ntt(&f.0, &ZETAS))
+    }
+
+    fn inverse(f: &NttPolynomial) -> Polynomial {
+        Polynomial::new(montgomery::ntt_inverse(&f.0, &ZETAS))
     }
 }
 
-#[allow(clippy::module_name_repetitions)]
-/// Trait for computing the inverse Number Theoretic Transform.
-pub trait NttInverse {
-    /// The output type after applying inverse NTT.
-    type Output;
-    /// Compute the inverse NTT of this value.
-    fn ntt_inverse(&self) -> Self::Output;
-}
+impl FullySplitNtt for BaseField {}
 
-impl NttInverse for NttPolynomial {
-    type Output = Polynomial;
-
-    // Algorithm 42 NTT^{−1}
-    fn ntt_inverse(&self) -> Self::Output {
-        const INVERSE_256: Elem = Elem::new(8_347_681);
-
-        let mut w = self.0;
-
-        let mut m = 256;
-        for len in [1, 2, 4, 8, 16, 32, 64, 128] {
-            for start in (0..256).step_by(2 * len) {
-                m -= 1;
-                let z = -ZETA_POW_BITREV[m];
-
-                for j in start..(start + len) {
-                    let t = w[j];
-                    w[j] = t + w[j + len];
-                    w[j + len] = z * (t - w[j + len]);
-                }
-            }
-        }
-
-        INVERSE_256 * &Polynomial::new(w)
+impl MultiplyNtt for BaseField {
+    fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
+        lhs.pointwise_mul(rhs)
     }
 }
 
-impl<K: ArraySize> NttInverse for NttVector<K> {
-    type Output = Vector<K>;
-
-    fn ntt_inverse(&self) -> Self::Output {
-        Vector::new(self.0.iter().map(NttPolynomial::ntt_inverse).collect())
-    }
-}
-
-impl Mul<&NttPolynomial> for &NttPolynomial {
-    type Output = NttPolynomial;
-
-    // Algorithm 45 MultiplyNTT
-    fn mul(self, rhs: &NttPolynomial) -> NttPolynomial {
-        NttPolynomial::new(
-            self.0
-                .iter()
-                .zip(rhs.0.iter())
-                .map(|(&x, &y)| x * y)
-                .collect(),
-        )
-    }
+/// Multiply a K by L matrix by a vector in the transform domain.
+///
+/// Each output coordinate is the sum of L pointwise products. ML-DSA
+/// uses at most seven terms per row, well within the shared accumulator's
+/// limit of floor((2^31 - 1) / (q - 1)) = 256. Accumulating a whole row
+/// lets the kernel convert back from Montgomery form just once per sum.
+pub(crate) fn mat_vec<K: ArraySize, L: ArraySize>(
+    matrix: &NttMatrix<K, L>,
+    vector: &NttVector<L>,
+) -> NttVector<K> {
+    NttVector::new(Array::from_fn(|i| {
+        montgomery::pointwise_multiply_accumulate(&matrix.0[i].0, &vector.0)
+    }))
 }
 
 #[cfg(test)]
@@ -157,24 +75,37 @@ mod test {
 
     use crate::ml_dsa::algebra::*;
 
-    // Multiplication in R_q, modulo X^256 + 1
-    impl Mul<&Polynomial> for &Polynomial {
-        type Output = Polynomial;
-
-        fn mul(self, rhs: &Polynomial) -> Self::Output {
-            let mut out = Self::Output::default();
-            for (i, x) in self.0.iter().enumerate() {
-                for (j, y) in rhs.0.iter().enumerate() {
-                    let (sign, index) = if i + j < 256 {
-                        (Elem::new(1), i + j)
-                    } else {
-                        (Elem::new(BaseField::Q - 1), i + j - 256)
-                    };
-
-                    out.0[index] = out.0[index] + (sign * *x * *y);
-                }
+    // Check the transform against independent schoolbook multiplication.
+    // Reducing modulo X^256 + 1 negates each term crossing degree 256.
+    fn poly_mul(lhs: &Polynomial, rhs: &Polynomial) -> Polynomial {
+        let mut out = Polynomial::default();
+        for (i, x) in lhs.0.iter().enumerate() {
+            for (j, y) in rhs.0.iter().enumerate() {
+                let (sign, index) = if i + j < 256 {
+                    (Elem::new(1), i + j)
+                } else {
+                    (Elem::new(BaseField::Q - 1), i + j - 256)
+                };
+                out.0[index] = out.0[index] + (sign * *x * *y);
             }
-            out
+        }
+        out
+    }
+
+    #[test]
+    fn ntt_of_x() {
+        // A round trip alone would accept a consistent permutation of the
+        // coordinates. Evaluating X must return each root in FIPS 204 order.
+        // Coordinate i holds 1753^(2*BitRev8(i) + 1) mod q.
+        let mut x = Polynomial::default();
+        x.0[1] = Elem::new(1);
+        let roots = x.ntt();
+
+        let zeta = Elem::new(1753);
+        let mut root = zeta;
+        for i in 0..=u8::MAX {
+            assert_eq!(roots.0[usize::from(i.reverse_bits())], root);
+            root = root * (zeta * zeta);
         }
     }
 
@@ -203,7 +134,7 @@ mod test {
         assert_eq!(fg, fg_unhat);
 
         // Verify that NTT is a homomorphism with regard to multiplication
-        let fg = &f * &g;
+        let fg = poly_mul(&f, &g);
         let f_hat_g_hat = &f_hat * &g_hat;
         let fg_unhat = f_hat_g_hat.ntt_inverse();
         assert_eq!(fg, fg_unhat);
@@ -235,5 +166,6 @@ mod test {
         let v_out: NttVector<U3> =
             NttVector::new(Array([const_ntt(5), const_ntt(11), const_ntt(17)]));
         assert_eq!(&a * &v_in, v_out);
+        assert_eq!(mat_vec(&a, &v_in), v_out);
     }
 }

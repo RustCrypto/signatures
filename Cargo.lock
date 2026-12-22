@@ -652,9 +652,9 @@ dependencies = [
 
 [[package]]
 name = "hybrid-array"
-version = "0.4.15"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "ctutils",
  "subtle",
@@ -748,10 +748,11 @@ name = "mithril"
 version = "0.0.1"
 dependencies = [
  "const-oid",
+ "criterion",
  "hex",
  "hex-literal",
  "hybrid-array",
- "num-traits",
+ "module-lattice",
  "pkcs8",
  "rand 0.10.5",
  "rand_core 0.10.1",
@@ -809,7 +810,7 @@ dependencies = [
 [[package]]
 name = "module-lattice"
 version = "0.2.7"
-source = "git+https://github.com/RustCrypto/KEMs?rev=fd2225058d7e39056f8efb28d664155eb7b05f0f#fd2225058d7e39056f8efb28d664155eb7b05f0f"
+source = "git+https://github.com/RustCrypto/KEMs?rev=59982ef2cedd0360e577bd4454e1d581e2c83bef#59982ef2cedd0360e577bd4454e1d581e2c83bef"
 dependencies = [
  "ctutils",
  "hybrid-array",

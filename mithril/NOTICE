@@ -7,8 +7,9 @@ Upstream maintainers are Manuel B. Santos and Mike Lodder.
 https://github.com/tectonic-labs/thmldsa-rs/tree/7560adede0163d2f55ceb551611fdcfdb6598d4b/thml-dsa
 
 The upstream Cargo.toml declares MIT. See LICENSE-MIT for the license
-terms and the RustCrypto copyright notice for the embedded ML-DSA and
-module-lattice code. The original signing crate was named thml-dsa.
+terms and the RustCrypto copyright notice for the embedded ML-DSA code.
+The original signing crate was named thml-dsa. Its copy of module-lattice
+has been replaced with the RustCrypto module-lattice crate.
 
 Reference implementation
 ------------------------

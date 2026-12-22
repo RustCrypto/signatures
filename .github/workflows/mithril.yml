@@ -41,3 +41,5 @@ jobs:
       - run: cargo test --locked --release
       - run: cargo test --locked --release --all-features
       - run: cargo test --locked --release --no-default-features
+      - if: matrix.runner == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: cargo bench --locked --bench mithril -- --test

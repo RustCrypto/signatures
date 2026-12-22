@@ -1,30 +1,37 @@
-pub use crate::ml_dsa::module_lattice::algebra::Field;
-pub use crate::ml_dsa::module_lattice::util::Truncate;
 use hybrid_array::{
     typenum::{Shleft, Unsigned, U1, U13},
     ArraySize,
 };
 
-use crate::define_field;
-use crate::ml_dsa::module_lattice::algebra;
+use module_lattice::montgomery;
+pub use module_lattice::{Field, Truncate};
 
-define_field!(BaseField, u32, u64, u128, 8_380_417);
+module_lattice::define_field!(BaseField, u32, u64, u128, 8_380_417);
 
 /// Integer type for field elements.
 pub type Int = <BaseField as Field>::Int;
 
 /// Field element type.
-pub type Elem = algebra::Elem<BaseField>;
+pub type Elem = module_lattice::Elem<BaseField>;
 /// Polynomial type in R_q.
-pub type Polynomial = algebra::Polynomial<BaseField>;
+pub type Polynomial = module_lattice::Polynomial<BaseField>;
 /// Vector of polynomials.
-pub type Vector<K> = algebra::Vector<BaseField, K>;
+pub type Vector<K> = module_lattice::Vector<BaseField, K>;
 /// NTT polynomial type in T_q.
-pub type NttPolynomial = algebra::NttPolynomial<BaseField>;
+pub type NttPolynomial = module_lattice::NttPolynomial<BaseField>;
 /// Vector of NTT polynomials.
-pub type NttVector<K> = algebra::NttVector<BaseField, K>;
+pub type NttVector<K> = module_lattice::NttVector<BaseField, K>;
 /// Matrix of NTT polynomials.
-pub type NttMatrix<K, L> = algebra::NttMatrix<BaseField, K, L>;
+pub type NttMatrix<K, L> = module_lattice::NttMatrix<BaseField, K, L>;
+
+/// Add two coefficient-domain vectors in place. For canonical inputs,
+/// each sum lies in `[0, 2q)`, so the shared addition routine can reduce
+/// all 256 coefficients together before the next addition.
+pub(crate) fn add_assign<K: ArraySize>(sum: &mut Vector<K>, term: &Vector<K>) {
+    for (acc, poly) in sum.0.iter_mut().zip(&term.0) {
+        acc.0 = montgomery::add(&acc.0, &poly.0);
+    }
+}
 
 // We require modular reduction for three moduli: q, 2^d, and 2 * gamma2.  All three of these are
 // greater than sqrt(q), which means that a number reduced mod q will always be less than M^2,

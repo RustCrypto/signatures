@@ -85,7 +85,7 @@ unused_qualifications = "warn"
 
 [patch.crates-io]
 # Use the shared primitives until a release containing them is available.
-module-lattice = { git = "https://github.com/RustCrypto/KEMs", rev = "fd2225058d7e39056f8efb28d664155eb7b05f0f" }
+module-lattice = { git = "https://github.com/RustCrypto/KEMs", rev = "59982ef2cedd0360e577bd4454e1d581e2c83bef" }
 
 # A global patch crates-io block is used to avoid duplicate dependencies
 # when pulling a member crate through git

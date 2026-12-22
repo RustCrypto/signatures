@@ -2,9 +2,9 @@
 //!
 //! For more details, refer to [Figure 6](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
-use crate::ml_dsa::algebra::{NttVector, Vector};
+use crate::ml_dsa::algebra::{add_assign, Vector};
 use crate::ml_dsa::crypto::H;
-use crate::ml_dsa::ntt::{Ntt, NttInverse};
+use crate::ml_dsa::ntt::{mat_vec, Ntt, NttInverse};
 use crate::ml_dsa::MlDsaParams;
 use crate::thml_dsa::fvec::FVec;
 use crate::thml_dsa::sampling::sample_hyperball;
@@ -12,7 +12,8 @@ use crate::thml_dsa::{
     Round1BroadcastData, Round1State, SigningError, SigningParams, ThresholdParams,
     ThresholdSigningKey,
 };
-use hybrid_array::typenum::Unsigned;
+use hybrid_array::typenum::{Unsigned, U23};
+use module_lattice::EncodedPolynomialSize;
 use rand_core::CryptoRng;
 
 /// Commitment state for threshold signing round 1
@@ -37,7 +38,7 @@ pub struct ThCommitment<P: MlDsaParams> {
 /// Each polynomial has 256 coefficients, each encoded with 23 bits.
 /// Total bytes per polynomial: 23 * 256 / 8 = 736 bytes
 fn pack_w<P: MlDsaParams>(ws: &[Vector<P::K>]) -> Vec<u8> {
-    const POLY_Q_SIZE: usize = (23 * 256) / 8; // 736 bytes per polynomial
+    const POLY_Q_SIZE: usize = EncodedPolynomialSize::<U23>::USIZE;
     let single_commitment_size = P::K::USIZE * POLY_Q_SIZE;
     let mut buf = vec![0u8; ws.len() * single_commitment_size];
 
@@ -106,12 +107,10 @@ pub fn round1<P: MlDsaParams, R: CryptoRng>(
         // Round to integer vectors: r ∈ Vector<L>, e ∈ Vector<K>
         let (r, e): (Vector<P::L>, Vector<P::K>) = fvec.round_to_vectors();
 
-        // Step 2: Compute w = A_hat * NTT(r) + e
-        let r_hat: NttVector<P::L> = r.ntt(); // NTT domain
-        let Ar_hat: NttVector<P::K> = &*sk.A_hat * &r_hat;
-        let Ar: Vector<P::K> = Ar_hat.ntt_inverse(); // Normal domain
-                                                     // w = A*r + e
-        let w: Vector<P::K> = &Ar + &e;
+        // Compute w = A*r + e. Only the matrix product is in the NTT
+        // domain, so add the error after the inverse transform.
+        let mut w = mat_vec(&sk.A_hat, &r.ntt()).ntt_inverse();
+        add_assign(&mut w, &e);
 
         ws.push(w);
         fvec_states.push(fvec);
@@ -147,8 +146,8 @@ mod tests {
     use crate::ml_dsa::util::B32;
     use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
     use crate::thml_dsa::{
-        get_threshold_params_for_type, threshold_keygen_from_seed, SigningParams,
-        ThmldsaVariantMarker,
+        get_threshold_params_for_type, round3::aggregate_commitments, threshold_keygen_from_seed,
+        Round2BroadcastData, SigningParams, ThmldsaVariantMarker,
     };
 
     fn round1_runs_for<P: MlDsaParams + ThmldsaVariantMarker>() {
@@ -212,6 +211,23 @@ mod tests {
         let k_dim = <P::K as Unsigned>::USIZE;
         let expected_size = params.K as usize * k_dim * POLY_Q_SIZE;
         assert_eq!(state.w_packed.len(), expected_size);
+
+        // With one contribution the sum must reproduce every original
+        // coefficient, including the last window of each 23-byte block.
+        let mut msg = Round2BroadcastData {
+            sender: sk.id,
+            w_packed: state.w_packed,
+        };
+        assert_eq!(
+            aggregate_commitments::<P>(std::slice::from_ref(&msg), &params).unwrap(),
+            state.w
+        );
+
+        msg.w_packed.pop();
+        assert_eq!(
+            aggregate_commitments::<P>(&[msg], &params),
+            Err(SigningError::InvalidState)
+        );
     }
 
     #[test]
