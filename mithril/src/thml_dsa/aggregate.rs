@@ -2,11 +2,11 @@
 //!
 //! For more details, refer to [Figure 7](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
-use crate::ml_dsa::algebra::{AlgebraExt, NttVector, Vector};
+use crate::ml_dsa::algebra::{add_assign, AlgebraExt, NttVector, Vector};
 use crate::ml_dsa::crypto::H;
 use crate::ml_dsa::hint::Hint;
-use crate::ml_dsa::ntt::{Ntt, NttInverse};
-use crate::ml_dsa::param::SignatureParams;
+use crate::ml_dsa::ntt::{mat_vec, Ntt, NttInverse};
+use crate::ml_dsa::param::{EncodedZ, SignatureParams};
 use crate::ml_dsa::sampling::sample_in_ball;
 use crate::ml_dsa::{MlDsaParams, VerifyingKey};
 use crate::thml_dsa::round3::{aggregate_commitments, compute_mu_from_tr};
@@ -14,7 +14,6 @@ use crate::thml_dsa::{
     Round2BroadcastData, Round3BroadcastData, SigningError, SigningOutput, SigningParams,
     ThresholdParams,
 };
-use core::convert::TryFrom;
 use hybrid_array::typenum::Unsigned;
 use hybrid_array::Array;
 
@@ -28,41 +27,28 @@ where
     P::L: Unsigned,
     P::ZSize: Unsigned,
 {
-    let k_iterations = params.K as usize;
+    let (first, rest) = round3_msgs
+        .split_first()
+        .ok_or(SigningError::NotEnoughSigners)?;
 
-    if round3_msgs.is_empty() {
-        return Err(SigningError::NotEnoughSigners);
-    }
-
-    // Define structure and verify that all responses are the same size
-    let response_size = P::ZSize::USIZE;
-    let expected_size = k_iterations * response_size;
+    // Validate every length before decoding the first slot.
+    let expected_size = usize::from(params.K) * P::ZSize::USIZE;
     for msg in round3_msgs {
         if msg.responses.len() != expected_size {
             return Err(SigningError::InvalidState);
         }
     }
 
-    let mut z_finals: Vec<Vector<P::L>> = Vec::with_capacity(k_iterations);
-
-    // Decode and aggregate all responses (fixed K slots per party).
-    for i in 0..k_iterations {
-        let mut z_agg = Vector::<P::L>::default();
-
-        for msg in round3_msgs {
-            let offset = i * response_size;
-
-            let slice = &msg.responses[offset..offset + response_size];
-            let z_bytes: Array<u8, P::ZSize> =
-                Array::try_from(slice).map_err(|_| SigningError::InvalidState)?;
-
-            let z = P::decode_z(&z_bytes);
-            // Step 7: aggregate all z_i responses
-            z_agg = &z_agg + &z;
+    // Each checked message contains exactly K encoded vectors and no
+    // remainder. Borrow them directly, using the first party's responses
+    // as the initial sums and adding matching slots from the other parties.
+    let (slots, _) = EncodedZ::<P>::slice_as_chunks(&first.responses);
+    let mut z_finals: Vec<_> = slots.iter().map(P::decode_z).collect();
+    for msg in rest {
+        let (slots, _) = EncodedZ::<P>::slice_as_chunks(&msg.responses);
+        for (sum, slot) in z_finals.iter_mut().zip(slots) {
+            add_assign(sum, &P::decode_z(slot));
         }
-
-        // Normalize is not needed - addition already produces normalized results
-        z_finals.push(z_agg);
     }
 
     Ok(z_finals)
@@ -121,7 +107,7 @@ where
         // Step 8:
         //   1. Compute Az using matrix multiplication (keep in NTT domain for subtraction)
         let z_hat = z.ntt();
-        let Az_hat = &*pk.A_hat * &z_hat;
+        let Az_hat = mat_vec(&pk.A_hat, &z_hat);
 
         //   2. Compute 2^d * c * t1 in NTT domain
         //      pk.t1_2d_hat is already 2^d * t1 in NTT domain
@@ -171,9 +157,48 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ml_dsa::algebra::Elem;
     use crate::ml_dsa::util::B32;
     use crate::ml_dsa::MlDsa44;
-    use crate::thml_dsa::{threshold_keygen_from_seed, ThresholdParams};
+    use crate::thml_dsa::{
+        get_threshold_params_for_type, threshold_keygen_from_seed, ThresholdParams,
+    };
+
+    #[test]
+    fn aggregate_response_slots() {
+        let params = get_threshold_params_for_type::<MlDsa44>(2, 3).unwrap();
+        let mut messages = [0, 1].map(|sender| Round3BroadcastData {
+            sender,
+            responses: Vec::new(),
+        });
+
+        // Distinguish adjacent slots and exercise reduction across zero.
+        // In slot i the two contributions sum to (i + 1) - 1 = i.
+        let mut expected = Vec::new();
+        for i in 0..u32::from(params.K) {
+            let mut z = Vector::default();
+            z.0[0].0[0] = Elem::new(i + 1);
+            messages[0]
+                .responses
+                .extend_from_slice(&MlDsa44::encode_z(&z));
+            z.0[0].0[0] = -Elem::new(1);
+            messages[1]
+                .responses
+                .extend_from_slice(&MlDsa44::encode_z(&z));
+            z.0[0].0[0] = Elem::new(i);
+            expected.push(z);
+        }
+
+        assert_eq!(
+            aggregate_responses::<MlDsa44>(&messages, &params).unwrap(),
+            expected
+        );
+        messages[1].responses.pop();
+        assert_eq!(
+            aggregate_responses::<MlDsa44>(&messages, &params),
+            Err(SigningError::InvalidState)
+        );
+    }
 
     #[test]
     fn test_aggregate_structure() {

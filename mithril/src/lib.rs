@@ -4,8 +4,9 @@
 //! rounds. The caller supplies message transport and handles retries.
 //! [`threshold_keygen_from_seed`] generates shares from a single seed.
 //!
-//! The initial import retains the upstream [`ml_dsa`] implementation and uses
-//! the Rust standard library. See the [crate README] for provenance and scope.
+//! The embedded [`ml_dsa`] implementation uses RustCrypto's `module-lattice`
+//! for arithmetic, transforms, and encodings. See the [crate README] for
+//! provenance and scope.
 //!
 //! [crate README]: https://github.com/RustCrypto/signatures/tree/master/mithril
 
@@ -17,6 +18,9 @@
 
 pub mod ml_dsa;
 pub mod thml_dsa;
+
+// Preserve the macro exported by the original embedded module.
+pub use module_lattice::define_field;
 
 // Re-export threshold types
 pub use thml_dsa::{

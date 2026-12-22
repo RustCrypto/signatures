@@ -1,9 +1,9 @@
-use crate::ml_dsa::module_lattice::encode::{ArraySize, Encode, EncodingSize, VectorEncodingSize};
 use core::ops::Add;
 use hybrid_array::{
     typenum::{Len, Length, Sum, Unsigned},
     Array,
 };
+use module_lattice::{montgomery, ArraySize, Encode, EncodingSize, VectorEncodingSize};
 
 use crate::ml_dsa::algebra::{Elem, Polynomial, Vector};
 
@@ -49,35 +49,39 @@ where
 {
     type PackedSize = RangeEncodedPolynomialSize<A, B>;
 
-    // Algorithm 17 BitPack
+    // FIPS 204, Algorithm 17 (BitPack).
     fn pack(&self) -> RangeEncodedPolynomial<A, B> {
         let a = Elem::new(RangeMin::<A, B>::U32);
         let b = Elem::new(RangeMax::<A, B>::U32);
 
-        let to_encode = Self::new(
-            self.0
-                .iter()
-                .map(|w| {
-                    assert!(w.0 <= b.0 || w.0 >= (-a).0);
-                    b - *w
-                })
-                .collect(),
-        );
+        // Values in [-a, b] are stored modulo q. Check the two intervals
+        // [0, b] and [q-a, q) before mapping the whole polynomial to b-w.
+        let lower = (-a).0;
+        // Use bitwise operations to check all coefficients before asserting.
+        let in_range = self
+            .0
+            .iter()
+            .fold(true, |valid, w| valid & ((w.0 <= b.0) | (w.0 >= lower)));
+        assert!(in_range);
+        let to_encode = Self::new(montgomery::sub(&Array([b; 256]), &self.0));
         Encode::<RangeEncodingBits<A, B>>::encode(&to_encode)
     }
 
-    // Algorithm 17 BitUnPack
+    // FIPS 204, Algorithm 19 (BitUnpack).
     fn unpack(enc: &RangeEncodedPolynomial<A, B>) -> Self {
         let a = Elem::new(RangeMin::<A, B>::U32);
         let b = Elem::new(RangeMax::<A, B>::U32);
-        let mut decoded: Self = Encode::<RangeEncodingBits<A, B>>::decode(enc);
+        let decoded: Self = Encode::<RangeEncodingBits<A, B>>::decode(enc);
 
-        for z in &mut decoded.0 {
-            assert!(z.0 <= (a + b).0);
-            *z = b - *z;
-        }
-
-        decoded
+        // The encoded value z = b-w lies in [0, a+b]. Apply the same
+        // subtraction again to recover w = b-z modulo q.
+        let bound = (a + b).0;
+        let in_range = decoded
+            .0
+            .iter()
+            .fold(true, |valid, z| valid & (z.0 <= bound));
+        assert!(in_range);
+        Self::new(montgomery::sub(&Array([b; 256]), &decoded.0))
     }
 }
 
@@ -108,13 +112,13 @@ where
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
-    use crate::ml_dsa::module_lattice::encode::*;
     use core::ops::Rem;
     use hybrid_array::typenum::{
         marker_traits::Zero,
         operator_aliases::{Diff, Mod, Shleft},
         U1, U10, U13, U17, U19, U2, U3, U4, U6, U7, U8, U9,
     };
+    use module_lattice::EncodedPolynomial;
     use rand::RngExt;
 
     use crate::ml_dsa::algebra::*;

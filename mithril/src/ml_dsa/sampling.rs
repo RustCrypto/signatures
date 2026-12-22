@@ -1,6 +1,5 @@
-use crate::ml_dsa::module_lattice::encode::ArraySize;
-use crate::ml_dsa::module_lattice::util::Truncate;
 use hybrid_array::Array;
+use module_lattice::{ArraySize, Truncate};
 
 use crate::ml_dsa::algebra::{
     BaseField, Elem, Field, Int, NttMatrix, NttPolynomial, NttVector, Polynomial, Vector,

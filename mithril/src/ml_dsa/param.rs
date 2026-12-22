@@ -11,9 +11,6 @@
 use core::fmt::Debug;
 use core::ops::{Add, Div, Mul, Rem, Sub};
 
-use crate::ml_dsa::module_lattice::encode::{
-    ArraySize, Encode, EncodedPolynomialSize, EncodedVectorSize, EncodingSize,
-};
 use hybrid_array::{
     typenum::{
         Diff, Len, Length, Prod, Shleft, Sum, Unsigned, U0, U1, U128, U13, U2, U23, U32, U320, U4,
@@ -21,6 +18,7 @@ use hybrid_array::{
     },
     Array,
 };
+use module_lattice::{ArraySize, Encode, EncodedPolynomialSize, EncodedVectorSize, EncodingSize};
 
 use crate::ml_dsa::algebra::{Polynomial, Vector};
 use crate::ml_dsa::encode::{

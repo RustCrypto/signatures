@@ -1,8 +1,8 @@
-use crate::ml_dsa::module_lattice::util::Truncate;
 use hybrid_array::{
     typenum::{Unsigned, U256},
     Array,
 };
+use module_lattice::Truncate;
 
 use crate::ml_dsa::algebra::{AlgebraExt, BaseField, Decompose, Elem, Field, Polynomial, Vector};
 use crate::ml_dsa::param::{EncodedHint, SignatureParams};

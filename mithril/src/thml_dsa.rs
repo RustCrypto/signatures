@@ -10,13 +10,14 @@ use crate::ml_dsa::sampling::{expand_a, expand_s};
 use crate::ml_dsa::util::{B32, B64};
 use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Seed, VerifyingKey};
 
-use crate::ml_dsa::algebra::{AlgebraExt, NttMatrix, NttVector, Vector};
-use crate::ml_dsa::ntt::{Ntt, NttInverse};
+use crate::ml_dsa::algebra::{add_assign, AlgebraExt, NttMatrix, NttVector, Vector};
+use crate::ml_dsa::ntt::{mat_vec, Ntt, NttInverse};
 use crate::ml_dsa::param::SamplingSize;
 use hybrid_array::{
     typenum::{Unsigned, U6},
     Array,
 };
+use module_lattice::montgomery;
 use std::collections::HashMap;
 
 mod data;
@@ -322,21 +323,22 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
     let rho: B32 = h.squeeze_new();
     let A_hat = expand_a::<P::K, P::L>(&rho);
 
-    // Initialize sktot accumulator
-    let mut sktot = ThresholdSigningKey::<P>::new_empty(0, A_hat.clone(), rho, B32::default());
-    sktot.s1 = Vector::default();
-    sktot.s2 = Vector::default();
-    sktot.s1_hat = NttVector::default();
-    sktot.s2_hat = NttVector::default();
+    // The public key depends on t = A*s1 + s2. Since A is already in
+    // transform form, only the sums of NTT(s1) and s2 are needed.
+    let mut total_s1_hat = NttVector::<P::L>::default();
+    let mut total_s2 = Vector::<P::K>::default();
 
     // Initialize per-party private keys
     let mut sks: PartyKeys<P> = Array::from_fn(|i| {
         if i < params.N as usize {
             let id = i as u8;
             let k_bytes: B32 = h.squeeze_new();
-            let mut sk = ThresholdSigningKey::<P>::new_empty(id, A_hat.clone(), rho, k_bytes);
-            sk.shares = HashMap::new();
-            Some(sk)
+            Some(ThresholdSigningKey::<P>::new_empty(
+                id,
+                A_hat.clone(),
+                rho,
+                k_bytes,
+            ))
         } else {
             None
         }
@@ -354,14 +356,11 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
         let s1 = expand_s::<P::L>(&s_seed, P::Eta::ETA, 0);
         let s2 = expand_s::<P::K>(&s_seed, P::Eta::ETA, P::L::USIZE);
 
-        let s1_hat = s1.ntt();
-        let s2_hat = s2.ntt();
-
         let share = ThresholdSigningKeyShare {
-            s1: s1.clone(),
-            s2: s2.clone(),
-            s1_hat: s1_hat.clone(),
-            s2_hat: s2_hat.clone(),
+            s1_hat: s1.ntt(),
+            s2_hat: s2.ntt(),
+            s1,
+            s2,
         };
 
         // Distribute the share
@@ -375,12 +374,12 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
             }
         }
 
-        // Accumulate into sktot
-        // The addition operations already perform modular reduction, so no explicit normalization needed
-        sktot.s1 = &sktot.s1 + &share.s1;
-        sktot.s1_hat = &sktot.s1_hat + &share.s1_hat;
-        sktot.s2 = &sktot.s2 + &share.s2;
-        sktot.s2_hat = &sktot.s2_hat + &share.s2_hat;
+        // Count each subset once, regardless of how many parties hold it.
+        // Linearity of the NTT lets us sum the cached transforms directly.
+        for (acc, poly) in total_s1_hat.0.iter_mut().zip(&share.s1_hat.0) {
+            acc.0 = montgomery::add(&acc.0, &poly.0);
+        }
+        add_assign(&mut total_s2, &share.s2);
 
         // Gosper's hack: next combination with same popcount
         let c = honest_signers & (!honest_signers + 1);
@@ -388,13 +387,14 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
         honest_signers = (((r ^ honest_signers) >> 2) / c) | r;
     }
 
-    // Compute t0 and t1 from sktot
-    let As1_hat = &A_hat * &sktot.s1_hat;
-    let t = &As1_hat.ntt_inverse() + &sktot.s2;
+    // Transform the product back before adding the coefficient-domain
+    // sum of s2. Only the high part t1 is included in the verifying key.
+    let mut t = mat_vec(&A_hat, &total_s1_hat).ntt_inverse();
+    add_assign(&mut t, &total_s2);
     let (t1, _) = t.power2round();
 
     // Create verifying key
-    let mut verifying_key = VerifyingKey::new(rho, t1, Some(A_hat.clone()), None);
+    let mut verifying_key = VerifyingKey::new(rho, t1, Some(A_hat), None);
 
     // Pack public key and compute tr
     let packed_pk = verifying_key.encode();

@@ -16,7 +16,7 @@ mod pkcs8;
 pub mod sampling;
 pub mod util;
 
-// TODO(RLB) Move module to an independent crate shared with ml_kem
+/// Original paths for the shared `module-lattice` types and traits.
 pub mod module_lattice;
 
 use core::convert::{AsRef, TryFrom, TryInto};
@@ -42,7 +42,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use self::algebra::{AlgebraExt, Elem, NttMatrix, NttVector, Truncate, Vector};
 use self::crypto::H;
 use self::hint::Hint;
-use self::ntt::{Ntt, NttInverse};
+use self::ntt::{mat_vec, Ntt, NttInverse};
 use self::param::{QMinus1, SamplingSize, SpecQ};
 use self::sampling::{expand_a, expand_mask, expand_s, sample_in_ball};
 use self::util::B64;
@@ -341,7 +341,7 @@ impl<P: MlDsaParams> SigningKey<P> {
         // Rejection sampling loop
         for kappa in (0..u16::MAX).step_by(P::L::USIZE) {
             let y = expand_mask::<P::L, P::Gamma1>(&rhopp, kappa);
-            let w = (&self.A_hat * &y.ntt()).ntt_inverse();
+            let w = mat_vec(&self.A_hat, &y.ntt()).ntt_inverse();
             let w1 = w.high_bits::<P::TwoGamma2>();
 
             let w1_tilde = P::encode_w1(&w1);
@@ -552,7 +552,7 @@ impl<P: MlDsaParams> signature::Keypair for SigningKey<P> {
     /// provide the precomputed public key associated with the private key
     /// itself.
     fn verifying_key(&self) -> Self::VerifyingKey {
-        let As1 = &self.A_hat * &self.s1_hat;
+        let As1 = mat_vec(&self.A_hat, &self.s1_hat);
         let t = &As1.ntt_inverse() + &self.s2;
 
         /* Discard t0 */
@@ -686,7 +686,7 @@ impl<P: MlDsaParams> VerifyingKey<P> {
 
         let z_hat = sigma.z.ntt();
         let c_hat = c.ntt();
-        let Az_hat = &*self.A_hat * &z_hat;
+        let Az_hat = mat_vec(&self.A_hat, &z_hat);
         let ct1_2d_hat = &c_hat * &self.t1_2d_hat;
 
         let wp_approx = (&Az_hat - &ct1_2d_hat).ntt_inverse();
@@ -877,7 +877,7 @@ where
         let s2 = expand_s::<P::K>(&rhop, P::Eta::ETA, P::L::USIZE);
 
         // Compute derived values
-        let As1_hat = &A_hat * &s1.ntt();
+        let As1_hat = mat_vec(&A_hat, &s1.ntt());
         let t = &As1_hat.ntt_inverse() + &s2;
 
         // Compress and encode

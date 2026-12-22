@@ -4,7 +4,7 @@ use shake::{
     Shake128, Shake256,
 };
 
-use crate::ml_dsa::module_lattice::encode::ArraySize;
+use module_lattice::ArraySize;
 
 pub(crate) enum ShakeState<Shake: ExtendableOutput> {
     Absorbing(Shake),
