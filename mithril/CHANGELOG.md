@@ -14,10 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of `sha3::Shake256`.
 - Replace the `hashbrown` dependency with `std::collections::HashMap`, including
   the public `ThresholdSigningKey::shares` field.
-- Update the `statrs` test dependency to 0.19, keeping its default features disabled.
 
 ### Removed
 
+- Remove the `statrs` test dependency. The hyperball sampler's isotropy test
+  now evaluates the standard normal CDF locally.
 - Remove the `postcard` dependency and the `to_bytes` and `from_bytes`
   methods on `Round1BroadcastData`, `Round2BroadcastData`,
   `Round3BroadcastData`, and `SigningOutput`. The Serde implementations
