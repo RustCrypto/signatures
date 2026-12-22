@@ -79,9 +79,11 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
     /// Absorbs `seed || nonce` into the state of each lane. A lane without an entry absorbs a
     /// zero nonce.
     ///
-    /// `seed` must be shorter than `RATE - 2` bytes.
+    /// # Panics
+    /// If `seed` is not shorter than `RATE - 2` bytes.
     fn new(seed: &[u8], batch: &Batch<'_, B>) -> Self {
         const { assert!(RATE <= 200 && RATE.is_multiple_of(8)) };
+        assert!(seed.len() + 2 < RATE);
 
         // The instances differ only in the nonce, which follows the seed.
         let mut block = [0u8; 200];
