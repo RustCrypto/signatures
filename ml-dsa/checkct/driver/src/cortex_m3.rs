@@ -29,7 +29,8 @@ fn arithmetic<P: MlDsaParams>(input: &Inputs<P>) {
     decompose::<P::K, P::TwoGamma2>(&mut w1, &mut r0);
 
     let c_hat = input.c.ntt();
-    let z = signing_steps::response::<P>(&input.y, &mut r0, &c_hat, &input.s1_hat, &input.s2_hat);
+    let z = signing_steps::response::<P>(&input.y, &c_hat, &input.s1_hat);
+    signing_steps::low_bits::<P>(&mut r0, &c_hat, &input.s2_hat);
     black_box((
         norm_reaches(&z, P::GAMMA1_MINUS_BETA),
         norm_reaches(&r0, P::GAMMA2_MINUS_BETA),

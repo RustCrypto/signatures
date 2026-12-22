@@ -409,10 +409,15 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let c = sample_in_ball(&c_tilde, P::TAU);
             let c_hat = c.ntt();
 
-            let z = steps::response::<P>(&y, &mut w0, &c_hat, &self.s1_hat, &self.s2_hat);
-            let mut r0 = w0;
+            // A rejected response ends the attempt before `cs2` is computed.
+            let z = steps::response::<P>(&y, &c_hat, &self.s1_hat);
+            if norm_reaches(&z, P::GAMMA1_MINUS_BETA) {
+                continue;
+            }
 
-            if norm_reaches(&z, P::GAMMA1_MINUS_BETA) || norm_reaches(&r0, P::GAMMA2_MINUS_BETA) {
+            steps::low_bits::<P>(&mut w0, &c_hat, &self.s2_hat);
+            let mut r0 = w0;
+            if norm_reaches(&r0, P::GAMMA2_MINUS_BETA) {
                 continue;
             }
 
