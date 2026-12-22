@@ -8,6 +8,7 @@ use crate::{
     crypto::H,
     hint::Hint,
     ntt::Ntt,
+    ntt::ntt_into,
     param::SamplingSize,
     sampling::{expand_a, expand_mask, expand_s, sample_in_ball},
 };
@@ -393,12 +394,18 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             .absorb(mu)
             .squeeze_new();
 
-        // Rejection sampling loop
+        // Rejection sampling loop. The vectors are written in place, one attempt after another.
+        let mut y = Vector::<P::L>::default();
+        let mut y_hat = NttVector::<P::L>::default();
+        let mut w0 = Vector::<P::K>::default();
         let mut w1 = Vector::<P::K>::default();
+        let mut z = Vector::<P::L>::default();
+        // `cs2`, and then `ct0`
+        let mut scratch = Vector::<P::K>::default();
         for kappa in signing_nonces::<P>() {
-            let y = expand_mask::<P::L, P::Gamma1>(&rhopp, kappa);
-            let w = self.A_hat.mul_ntt_inverse(&y.ntt());
-            let mut w0 = w;
+            expand_mask::<P::L, P::Gamma1>(&rhopp, kappa, &mut y);
+            ntt_into(&y, &mut y_hat);
+            self.A_hat.mul_ntt_inverse_into(&y_hat, &mut w0);
             decompose::<P::K, P::TwoGamma2>(&mut w1, &mut w0);
 
             let w1_tilde = P::encode_w1(&w1);
@@ -410,21 +417,22 @@ impl<P: MlDsaParams> ExpandedSigningKey<P> {
             let c_hat = c.ntt();
 
             // A rejected response ends the attempt before `cs2` is computed.
-            let z = steps::response::<P>(&y, &c_hat, &self.s1_hat);
+            steps::response::<P>(&mut z, &y, &c_hat, &self.s1_hat);
             if norm_reaches(&z, P::GAMMA1_MINUS_BETA) {
                 continue;
             }
 
-            steps::low_bits::<P>(&mut w0, &c_hat, &self.s2_hat);
-            let mut r0 = w0;
-            if norm_reaches(&r0, P::GAMMA2_MINUS_BETA) {
+            let r0 = &mut w0;
+            steps::low_bits::<P>(r0, &mut scratch, &c_hat, &self.s2_hat);
+            if norm_reaches(r0, P::GAMMA2_MINUS_BETA) {
                 continue;
             }
 
-            let ct0 = steps::hint_polynomials::<P>(&mut r0, &c_hat, &self.t0_hat);
-            let h = Hint::<P>::from_low_bits(&r0, &w1);
+            let ct0 = &mut scratch;
+            steps::hint_polynomials::<P>(r0, ct0, &c_hat, &self.t0_hat);
+            let h = Hint::<P>::from_low_bits(r0, &w1);
 
-            if norm_reaches(&ct0, P::Gamma2::U32) || h.hamming_weight() > P::Omega::USIZE {
+            if norm_reaches(ct0, P::Gamma2::U32) || h.hamming_weight() > P::Omega::USIZE {
                 continue;
             }
 
@@ -767,7 +775,7 @@ mod tests {
         assert!(u32::from(expected_last) + 2 * P::L::U32 - 1 > u32::from(u16::MAX));
 
         // Exercise ExpandMask at the final permitted nonce base.
-        let _ = expand_mask::<P::L, P::Gamma1>(&B64::default(), expected_last);
+        expand_mask::<P::L, P::Gamma1>(&B64::default(), expected_last, &mut Vector::default());
     }
 
     fn setup_key<P: MlDsaParams>() -> ExpandedSigningKey<P> {

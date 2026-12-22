@@ -190,16 +190,14 @@ pub(crate) fn expand_s<K: ArraySize>(rho: &[u8], eta: Eta, base: usize) -> Vecto
 }
 
 // Algorithm 34 ExpandMask
-pub(crate) fn expand_mask<K, Gamma1>(rho: &[u8], mu: u16) -> Vector<K>
+pub(crate) fn expand_mask<K, Gamma1>(rho: &[u8], mu: u16, vector: &mut Vector<K>)
 where
     K: ArraySize,
     Gamma1: MaskSamplingSize,
 {
-    let mut vector = Vector::<K>::default();
     let entries = vector.0.iter_mut().zip(0u16..);
     let entries = entries.map(|(entry, r)| (entry.0.as_mut(), (mu + r).to_le_bytes()));
     parallel::sample::<parallel::Mask<Gamma1>>(rho, entries);
-    vector
 }
 
 /// Expand one mask polynomial's seed before decoding it into coefficients.
@@ -413,7 +411,8 @@ mod test {
                     assert_eq!(*entry, rej_bounded_poly(&rhop, eta, 300 + r as u16));
                 }
 
-                let y = expand_mask::<L, Gamma1>(&rhop, 65_000);
+                let mut y = Vector::<L>::default();
+                expand_mask::<L, Gamma1>(&rhop, 65_000, &mut y);
                 for (r, entry) in y.0.iter().enumerate() {
                     let v = expand_mask_xof::<Gamma1>(&rhop, 65_000 + r as u16);
                     assert_eq!(*entry, Gamma1::unpack(&v));

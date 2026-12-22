@@ -1,9 +1,9 @@
 //! ML-DSA vector operations on the fully split NTT.
 
-use crate::algebra::{NttPolynomial, NttVector, Vector};
+use crate::algebra::{BaseField, NttPolynomial, NttVector, Vector};
 use core::slice;
-use module_lattice::ArraySize;
 pub(crate) use module_lattice::ntt::Ntt;
+use module_lattice::{ArraySize, ntt::NttField};
 
 #[path = "ntt/kernel.rs"]
 mod kernel;
@@ -16,14 +16,24 @@ pub(crate) use kernel::has_avx2;
 #[cfg(test)]
 pub(crate) use module_lattice::ntt::NttInverse;
 
-/// Compute `NTT^-1(c * v[i])` for each polynomial of `v`.
+/// Compute `NTT(v[i])` for each polynomial of `v` into `out`.
 #[inline]
-pub(crate) fn mul_ntt_inverse<K: ArraySize>(c: &NttPolynomial, v: &NttVector<K>) -> Vector<K> {
-    let mut out = Vector::<K>::default();
+pub(crate) fn ntt_into<K: ArraySize>(v: &Vector<K>, out: &mut NttVector<K>) {
+    for (out, x) in out.0.iter_mut().zip(v.0.iter()) {
+        BaseField::forward_into(x, out);
+    }
+}
+
+/// Compute `NTT^-1(c * v[i])` for each polynomial of `v` into `out`.
+#[inline]
+pub(crate) fn mul_ntt_inverse<K: ArraySize>(
+    c: &NttPolynomial,
+    v: &NttVector<K>,
+    out: &mut Vector<K>,
+) {
     for (out, x) in out.0.iter_mut().zip(v.0.iter()) {
         dot_minus_ntt_inverse(slice::from_ref(c), slice::from_ref(x), None, out);
     }
-    out
 }
 
 #[cfg(test)]
@@ -128,7 +138,9 @@ mod test {
         let t: NttVector<U3> = NttVector::new(Array([const_ntt(9), const_ntt(10), const_ntt(11)]));
 
         assert_eq!(a.mul_ntt_inverse(&v), (&a * &v).ntt_inverse());
-        assert_eq!(mul_ntt_inverse(&c, &t), (&c * &t).ntt_inverse());
+        let mut ct = Vector::default();
+        mul_ntt_inverse(&c, &t, &mut ct);
+        assert_eq!(ct, (&c * &t).ntt_inverse());
         for i in 0..3 {
             let mut row = Polynomial::new(Array::from_fn(|j| Elem::new(j as Int)));
             a.mul_sub_row_ntt_inverse(i, &v, &c, &t.0[i], &mut row);

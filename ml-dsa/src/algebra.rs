@@ -56,10 +56,15 @@ impl<K: ArraySize, L: ArraySize> NttMatrix<K, L> {
     /// Compute `NTT^-1(self * v)`.
     pub(crate) fn mul_ntt_inverse(&self, v: &NttVector<L>) -> Vector<K> {
         let mut out = Vector::<K>::default();
+        self.mul_ntt_inverse_into(v, &mut out);
+        out
+    }
+
+    /// Compute `NTT^-1(self * v)` into `out`.
+    pub(crate) fn mul_ntt_inverse_into(&self, v: &NttVector<L>, out: &mut Vector<K>) {
         for (out, row) in out.0.iter_mut().zip(self.0.iter()) {
             dot_minus_ntt_inverse(&row.0, &v.0, None, out);
         }
-        out
     }
 
     /// Compute `self[i] * v - c * t`. AVX2 folds the subtraction into the row sum.
