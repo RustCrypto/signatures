@@ -29,8 +29,8 @@ shake.workspace = true
 signature = { version = "3", default-features = false, features = ["digest"] }
 rand_core = "0.10"
 thiserror = { version = "2", default-features = false }
-serde = { version = "1.0.215", features = ["derive"] }
-hex = { version = "0.4", features = ["serde"] }
+serde = "1.0.215"
+hex = "0.4"
 
 # optional dependencies
 const-oid = { version = "0.10", features = ["db"], optional = true }
@@ -39,10 +39,8 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 hex-literal = "1"
-pkcs8 = { version = "0.11", features = ["pem"] }
 rand = "0.10"
 serde_json = "1.0.132"
-statrs = { version = "0.19", default-features = false }
 
 # Keep upstream lint defaults for the embedded implementation.
 [lints]

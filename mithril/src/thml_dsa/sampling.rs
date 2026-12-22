@@ -114,7 +114,6 @@ pub fn sample_hyperball<P: MlDsaParams>(
 mod test {
     use super::*;
     use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
-    use statrs::distribution::{ContinuousCDF, Normal};
 
     #[test]
     fn sample_hyperball_runs() {
@@ -179,9 +178,60 @@ mod test {
         );
     }
 
+    /// Standard normal CDF for the Kolmogorov-Smirnov test below.
+    fn normal_cdf(x: f64) -> f64 {
+        assert!(x.is_finite());
+
+        // Beyond eight standard deviations the omitted tail is at most
+        // exp(-32) / (8 * sqrt(2 * pi)) < 7e-16. Only absolute error
+        // matters when comparing CDFs, and the test threshold is 0.0136.
+        if x.abs() >= 8.0 {
+            return if x < 0.0 { 0.0 } else { 1.0 };
+        }
+
+        // Substitute z = x / sqrt(2) into https://dlmf.nist.gov/7.6.E2.
+        // Phi(x) = (1 + erf(z)) / 2 = 1/2 + phi(x) * sum, where phi is
+        // the standard normal density and sum = x + x^3/3 + x^5/(3*5) + ...
+        // Each term has the same sign. Stop when adding the next term
+        // leaves the rounded sum unchanged.
+        let square = x * x;
+        let mut term = x;
+        let mut sum = x;
+        let mut divisor = 3.0;
+        loop {
+            term *= square / divisor;
+            let next = sum + term;
+            if next == sum {
+                break;
+            }
+            sum = next;
+            divisor += 2.0;
+        }
+
+        let density = (-0.5 * square).exp() / (2.0 * PI).sqrt();
+        0.5 + density * sum
+    }
+
+    #[test]
+    fn standard_normal_probabilities() {
+        // Reference probabilities at the center, in the body, and at the
+        // cutoff for the tail approximation. Check both tails by symmetry.
+        for (x, probability) in [
+            (0.0, 0.5),
+            (1.0, 0.841_344_746_068_542_9),
+            (2.0, 0.977_249_868_051_820_8),
+            (8.0, 0.999_999_999_999_999_3),
+        ] {
+            assert!((normal_cdf(x) - probability).abs() < 1e-14);
+            assert!((normal_cdf(-x) - (1.0 - probability)).abs() < 1e-14);
+        }
+    }
+
     #[test]
     fn test_sample_hyperball_isotropy() {
-        // Kolmogorov-Smirnov for normality over a random direction vector u
+        // With nu = 1, a uniform point on the sphere has variance
+        // radius^2 / DIM along any unit direction. In high dimension
+        // its standardized projection is approximately normal.
         const NUM_SAMPLES: usize = 10000;
         const N: usize = 256; // polynomial degree
         const L: usize = 4;
@@ -191,7 +241,7 @@ mod test {
 
         let radius = 1.0;
 
-        // Fixed random direction u
+        // Fix one unit direction so the regression test is reproducible.
         let mut u = vec![0.0f64; DIM];
         for (i, v) in u.iter_mut().enumerate() {
             *v = ((i * 7919 + 17) % 1000) as f64 - 500.0;
@@ -213,15 +263,15 @@ mod test {
             projections.push(dot * (DIM as f64).sqrt() / radius);
         }
 
-        // KS test against standard normal
+        // The empirical CDF jumps from i/n to (i+1)/n at each sorted
+        // projection. Check both limits against the standard normal CDF.
         projections.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let normal = Normal::new(0.0, 1.0).unwrap();
         let n = projections.len();
 
         let mut d: f64 = 0.0;
         for (i, &x) in projections.iter().enumerate() {
             let emp_cdf = (i as f64 + 1.0) / n as f64;
-            let model_cdf = normal.cdf(x);
+            let model_cdf = normal_cdf(x);
             d = d.max((emp_cdf - model_cdf).abs());
             d = d.max((model_cdf - i as f64 / n as f64).abs());
         }
