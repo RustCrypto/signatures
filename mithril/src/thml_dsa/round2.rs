@@ -1,16 +1,17 @@
-//! Round 2 - Reveal commitments and compute mu
+//! Round 2 - Record the hashes and reveal commitments
 //!
 //! For more details, refer to [Figure 6](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
 use std::collections::BTreeMap;
 
-use crate::ml_dsa::MlDsaParams;
 use crate::thml_dsa::{
     Round1BroadcastData, Round1State, Round2BroadcastData, Round2State, SigningError,
     SigningParams, ThresholdParams, ThresholdSigningKey,
 };
+use crate::MlDsaParams;
 
-/// Process Round 2: verify commitments and compute mu
+/// Record the hashes by sender and reveal the opening hashed in round one.
+/// Round three checks the openings against these hashes.
 pub fn round2<P: MlDsaParams>(
     sk: &ThresholdSigningKey<P>,
     round1_msgs: &[Round1BroadcastData],
@@ -40,7 +41,7 @@ pub fn round2<P: MlDsaParams>(
     Ok((
         Round2BroadcastData {
             sender: sk.id,
-            w_packed: round1_state.w_packed.clone(),
+            w_packed: std::sync::Arc::clone(&round1_state.w_packed),
         },
         Round2State { commitment_hashes },
     ))
@@ -49,11 +50,11 @@ pub fn round2<P: MlDsaParams>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ml_dsa::util::B32;
-    use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
     use crate::thml_dsa::round1::round1;
     use crate::thml_dsa::ThmldsaVariantMarker;
     use crate::thml_dsa::{get_threshold_params_for_type, threshold_keygen_from_seed};
+    use crate::B32;
+    use crate::{MlDsa44, MlDsa65, MlDsa87};
 
     #[test]
     fn test_round2_runs_mldsa44() {
@@ -91,7 +92,10 @@ mod tests {
         let (round2_broadcast, round2_state) = result.unwrap();
 
         assert_eq!(round2_broadcast.sender, sk.id);
-        assert_eq!(round2_broadcast.w_packed.len(), round1_state.w_packed.len());
+        assert!(std::sync::Arc::ptr_eq(
+            &round2_broadcast.w_packed,
+            &round1_state.w_packed
+        ));
         assert_eq!(round2_state.commitment_hashes.len(), 1);
     }
 }

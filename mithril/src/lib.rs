@@ -4,11 +4,13 @@
 //! rounds. The caller supplies message transport and handles retries.
 //! [`threshold_keygen_from_seed`] generates shares from a single seed.
 //!
-//! The embedded [`ml_dsa`] implementation uses RustCrypto's `module-lattice`
-//! for arithmetic, transforms, and encodings. See the [crate README] for
-//! provenance and scope.
+//! [`threshold_keygen_from_seed`] returns an [`AggregationKey`] for the
+//! coordinator. Its [`verifying_key`][AggregationKey::verifying_key] and the
+//! final [`Signature`] are ordinary [`ml_dsa`] types. Verifiers only need
+//! the group public key, message, context, and signature.
 //!
-//! [crate README]: https://github.com/RustCrypto/signatures/tree/master/mithril
+//! **Research use only.** This implementation is unaudited. Do not use
+//! production keys with it.
 
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/RustCrypto/meta/master/logo.svg",
@@ -16,21 +18,21 @@
 )]
 #![allow(non_snake_case)]
 
-pub mod ml_dsa;
+mod algebra;
+mod ntt;
+mod sampling;
+
 pub mod thml_dsa;
 
-// Preserve the macro exported by the original embedded module.
-pub use module_lattice::define_field;
-
-// Re-export threshold types
+pub use ml_dsa::{
+    self, EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87,
+    MlDsaParams, Seed, Signature, SigningKey, VerifyingKey, B32,
+};
+pub use module_lattice::{self, define_field};
 pub use thml_dsa::{
     default_threshold_params, get_threshold_params_for, get_threshold_params_for_type,
-    threshold_keygen_from_seed, ThmldsaVariant, ThmldsaVariantMarker, ThresholdError,
-    ThresholdParams, ThresholdSigningKey, ThresholdSigningKeyShare,
+    threshold_keygen_from_seed, AggregationKey, ThmldsaVariant, ThmldsaVariantMarker,
+    ThresholdError, ThresholdParams, ThresholdSigningKey, ThresholdSigningKeyShare,
 };
 
-// Re-export commonly used ml_dsa types
-pub use ml_dsa::{
-    MlDsa44, MlDsa65, MlDsa87, MlDsaParams, ParameterSet, Seed, Signature, SigningKey,
-    VerifyingKey, B32,
-};
+type B64 = hybrid_array::Array<u8, hybrid_array::typenum::U64>;

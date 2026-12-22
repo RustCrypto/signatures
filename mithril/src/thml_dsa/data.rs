@@ -1,10 +1,10 @@
 //! Data structures for the threshold signing protocol.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use crate::ml_dsa::algebra::Vector;
-use crate::ml_dsa::MlDsaParams;
+use crate::algebra::Vector;
 use crate::thml_dsa::fvec::FVec;
+use crate::MlDsaParams;
 use serde::ser::SerializeStruct;
 
 /// Signing session parameters.
@@ -134,8 +134,8 @@ impl<'de> serde::Deserialize<'de> for Round1BroadcastData {
 pub struct Round1State<P: MlDsaParams> {
     /// K commitment vectors.
     pub w: Vec<Vector<P::K>>,
-    /// Packed commitments for hashing.
-    pub w_packed: Vec<u8>,
+    /// Packed commitments for hashing, shared with the round two broadcast.
+    pub w_packed: Arc<[u8]>,
     /// (r, e) for each K iteration.
     pub fvec_states: Vec<FVec<P>>,
 }
@@ -145,8 +145,8 @@ pub struct Round1State<P: MlDsaParams> {
 pub struct Round2BroadcastData {
     /// Sender party ID.
     pub sender: u8,
-    /// Packed commitments: SingleCommitmentSize * K bytes.
-    pub w_packed: Vec<u8>,
+    /// Packed commitments shared with the round one state.
+    pub w_packed: Arc<[u8]>,
 }
 
 impl serde::Serialize for Round2BroadcastData {
@@ -158,7 +158,7 @@ impl serde::Serialize for Round2BroadcastData {
         if is_human_readable {
             state.serialize_field("w_packed", &hex::encode(&self.w_packed))?;
         } else {
-            state.serialize_field("w_packed", &self.w_packed)?;
+            state.serialize_field("w_packed", self.w_packed.as_ref())?;
         }
         state.end()
     }
@@ -196,7 +196,10 @@ impl<'de> serde::Deserialize<'de> for Round2BroadcastData {
                         .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?
                 };
 
-                Ok(Round2BroadcastData { sender, w_packed })
+                Ok(Round2BroadcastData {
+                    sender,
+                    w_packed: w_packed.into(),
+                })
             }
 
             fn visit_map<V>(self, mut map: V) -> Result<Self::Value, V::Error>
@@ -229,7 +232,8 @@ impl<'de> serde::Deserialize<'de> for Round2BroadcastData {
                 Ok(Round2BroadcastData {
                     sender: sender.ok_or_else(|| serde::de::Error::missing_field("sender"))?,
                     w_packed: w_packed
-                        .ok_or_else(|| serde::de::Error::missing_field("w_packed"))?,
+                        .ok_or_else(|| serde::de::Error::missing_field("w_packed"))?
+                        .into(),
                 })
             }
         }
@@ -473,7 +477,7 @@ mod wire_tests {
     fn round2_broadcast_serde_json_hex() {
         let original = Round2BroadcastData {
             sender: 3,
-            w_packed: vec![0x77, 0x10, 0x20, 0x33],
+            w_packed: [0x77, 0x10, 0x20, 0x33].into(),
         };
         let expected = json!({"sender": 3, "w_packed": "77102033"});
         assert_eq!(serde_json::to_value(&original).unwrap(), expected);
@@ -487,7 +491,7 @@ mod wire_tests {
     fn round2_broadcast_serde_sequence() {
         let decoded: Round2BroadcastData = serde_json::from_str(r#"[3,"77102033"]"#).unwrap();
         assert_eq!(decoded.sender, 3);
-        assert_eq!(decoded.w_packed, [0x77, 0x10, 0x20, 0x33]);
+        assert_eq!(decoded.w_packed.as_ref(), [0x77, 0x10, 0x20, 0x33]);
     }
 
     #[test]

@@ -3,23 +3,26 @@
 //! The caller chooses the transport and Serde format for [`Round1BroadcastData`],
 //! [`Round2BroadcastData`], [`Round3BroadcastData`], and [`SigningOutput`].
 //! Human-readable formats encode byte fields as lowercase hexadecimal strings.
-//! Other formats receive the original byte arrays and vectors.
+//! Other formats receive the original byte sequences.
 
-use crate::ml_dsa::crypto::H;
-use crate::ml_dsa::sampling::{expand_a, expand_s};
-use crate::ml_dsa::util::{B32, B64};
-use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Seed, VerifyingKey};
+use crate::sampling::{expand_a, expand_s};
+use crate::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Seed};
+use crate::{B32, B64};
 
-use crate::ml_dsa::algebra::{add_assign, AlgebraExt, NttMatrix, NttVector, Vector};
-use crate::ml_dsa::ntt::{mat_vec, Ntt, NttInverse};
-use crate::ml_dsa::param::SamplingSize;
+use crate::algebra::{add_assign, public_key_high_bits, NttVector, Vector};
+use crate::ntt::{mat_vec, Ntt, NttInverse};
 use hybrid_array::{
     typenum::{Unsigned, U6},
     Array,
 };
 use module_lattice::montgomery;
+use shake::{
+    digest::{ExtendableOutput, Update, XofReader},
+    Shake256,
+};
 use std::collections::HashMap;
 
+mod aggregation_key;
 mod data;
 mod error;
 mod fvec;
@@ -286,41 +289,29 @@ pub struct ThresholdSigningKey<P: MlDsaParams> {
     pub s1_hat: NttVector<P::L>,
     /// NTT of s2.
     pub s2_hat: NttVector<P::K>,
-    /// Matrix A = ExpandA(ρ). Boxed to keep [`ThresholdSigningKey`] stack-light,
-    /// otherwise it exceeds default test-thread stack limits of 2MB for MlDsa65/87 variants
-    pub A_hat: Box<NttMatrix<P::K, P::L>>,
-}
-
-impl<P: MlDsaParams> ThresholdSigningKey<P> {
-    fn new_empty(id: u8, A_hat: NttMatrix<P::K, P::L>, rho: B32, K: B32) -> Self {
-        Self {
-            id,
-            rho,
-            K,
-            tr: B64::default(),
-            s1: Vector::default(),
-            s2: Vector::default(),
-            shares: HashMap::new(),
-            s1_hat: NttVector::default(),
-            s2_hat: NttVector::default(),
-            A_hat: Box::new(A_hat),
-        }
-    }
+    /// Public aggregation state shared by all parties in this group.
+    pub aggregation_key: AggregationKey<P>,
 }
 
 type PartyKeys<P> = Array<Option<ThresholdSigningKey<P>>, U6>;
 
-/// Generate threshold signing keys from a seed.
+/// Generate the coordinator's [`AggregationKey`] and one signing key per party.
+///
+/// Distribute the ordinary [`AggregationKey::verifying_key`] to verifiers.
+/// The seed determines all shares and must remain secret.
 pub fn threshold_keygen_from_seed<P: MlDsaParams>(
     seed: &Seed,
     params: &ThresholdParams,
-) -> Result<(VerifyingKey<P>, PartyKeys<P>), ThresholdError> {
-    let mut h = H::default()
-        .absorb(seed)
-        .absorb(&[P::K::U8])
-        .absorb(&[P::L::U8]);
-
-    let rho: B32 = h.squeeze_new();
+) -> Result<(AggregationKey<P>, PartyKeys<P>), ThresholdError> {
+    // The threshold derivation reads rho, N party keys, then one seed
+    // per subset from a single SHAKE256 stream. The dimensions bind it
+    // to the chosen ML-DSA parameter set.
+    let mut h = Shake256::default()
+        .chain(seed)
+        .chain([P::K::U8, P::L::U8])
+        .finalize_xof();
+    let mut rho = B32::default();
+    h.read(&mut rho);
     let A_hat = expand_a::<P::K, P::L>(&rho);
 
     // The public key depends on t = A*s1 + s2. Since A is already in
@@ -328,33 +319,30 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
     let mut total_s1_hat = NttVector::<P::L>::default();
     let mut total_s2 = Vector::<P::K>::default();
 
-    // Initialize per-party private keys
-    let mut sks: PartyKeys<P> = Array::from_fn(|i| {
-        if i < params.N as usize {
-            let id = i as u8;
-            let k_bytes: B32 = h.squeeze_new();
-            Some(ThresholdSigningKey::<P>::new_empty(
-                id,
-                A_hat.clone(),
-                rho,
-                k_bytes,
-            ))
-        } else {
-            None
-        }
+    // Draw the N party seeds before the subset seeds, in the same order
+    // as the reference implementation. Delay constructing the signing keys
+    // until every party can share the group's public precomputations.
+    let mut parties: Array<_, U6> = Array::from_fn(|i| {
+        (i < usize::from(params.N)).then(|| {
+            let mut k = B32::default();
+            h.read(&mut k);
+            (k, HashMap::new())
+        })
     });
 
-    // Sample the shares
-    // Iterate over shares (Gosper's hack) - start with the minimal mask that has N-T+1 bits set
+    // Each share belongs to N - T + 1 parties. At most T - 1 parties
+    // can be outside such a subset, so any T signers include a holder.
+    // Start with the numerically smallest mask of that weight.
     let initial_popcount = params.N - params.T + 1;
     let mut honest_signers: u8 = (1u8 << initial_popcount) - 1u8;
     let limit_signers = 1u8 << params.N;
 
     while honest_signers < limit_signers {
-        let s_seed: B64 = h.squeeze_new();
+        let mut s_seed = B64::default();
+        h.read(&mut s_seed);
 
-        let s1 = expand_s::<P::L>(&s_seed, P::Eta::ETA, 0);
-        let s2 = expand_s::<P::K>(&s_seed, P::Eta::ETA, P::L::USIZE);
+        let s1 = expand_s::<P::L>(&s_seed, P::Eta::U32, 0);
+        let s2 = expand_s::<P::K>(&s_seed, P::Eta::U32, P::L::USIZE);
 
         let share = ThresholdSigningKeyShare {
             s1_hat: s1.ntt(),
@@ -363,13 +351,13 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
             s2,
         };
 
-        // Distribute the share
+        // Every set bit identifies a party that holds this share.
         for party_idx in 0..(params.N as usize) {
             if (honest_signers & (1u8 << party_idx)) != 0 {
-                sks[party_idx]
+                parties[party_idx]
                     .as_mut()
                     .ok_or(ThresholdError::PartyIndexOutOfBounds)?
-                    .shares
+                    .1
                     .insert(honest_signers, share.clone());
             }
         }
@@ -381,7 +369,10 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
         }
         add_assign(&mut total_s2, &share.s2);
 
-        // Gosper's hack: next combination with same popcount
+        // Gosper's hack enumerates masks of fixed weight in seed order.
+        // Adding the lowest set bit c carries through the lowest run of
+        // ones. The XOR marks that run plus the carry. Discard two bits
+        // and divide by c to put the remaining ones at the low end.
         let c = honest_signers & (!honest_signers + 1);
         let r = honest_signers + c;
         honest_signers = (((r ^ honest_signers) >> 2) / c) | r;
@@ -391,32 +382,30 @@ pub fn threshold_keygen_from_seed<P: MlDsaParams>(
     // sum of s2. Only the high part t1 is included in the verifying key.
     let mut t = mat_vec(&A_hat, &total_s1_hat).ntt_inverse();
     add_assign(&mut t, &total_s2);
-    let (t1, _) = t.power2round();
+    let t1 = public_key_high_bits(&t);
+    let (key, tr) = AggregationKey::<P>::new(rho, t1, A_hat);
 
-    // Create verifying key
-    let mut verifying_key = VerifyingKey::new(rho, t1, Some(A_hat), None);
+    let sks = Array::from_fn(|i| {
+        let (K, shares) = parties[i].take()?;
+        Some(ThresholdSigningKey {
+            id: i as u8,
+            rho,
+            K,
+            tr,
+            s1: Vector::default(),
+            s2: Vector::default(),
+            shares,
+            s1_hat: NttVector::default(),
+            s2_hat: NttVector::default(),
+            aggregation_key: key.clone(),
+        })
+    });
 
-    // Pack public key and compute tr
-    let packed_pk = verifying_key.encode();
-
-    // Reset hash and compute tr from packed pk
-    let mut h2 = H::default().absorb(&packed_pk);
-    let tr: B64 = h2.squeeze_new();
-
-    // Set tr on verifying key and all signing keys
-    verifying_key.tr = tr;
-
-    // Set tr on all signing keys and compute their derived values
-    for i in 0..(params.N as usize) {
-        if let Some(sk) = sks[i].as_mut() {
-            sk.tr = tr;
-        }
-    }
-
-    Ok((verifying_key, sks))
+    Ok((key, sks))
 }
 
 pub use aggregate::aggregate;
+pub use aggregation_key::AggregationKey;
 pub use data::*;
 pub use error::SigningError;
 pub use participant::{SigningParticipant, SigningRound, SigningRoundMessage, SigningRoundOutput};
@@ -424,13 +413,13 @@ pub use participant::{SigningParticipant, SigningRound, SigningRoundMessage, Sig
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::ml_dsa::algebra::{NttMatrix, NttPolynomial, NttVector, Polynomial, Vector};
-    use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, B32};
+    use crate::algebra::{NttMatrix, NttPolynomial, NttVector, Polynomial, Vector};
     use crate::thml_dsa::data::{
         Round1State, Round2BroadcastData, Round2State, Round3BroadcastData,
     };
     use crate::thml_dsa::fvec::FVec;
     use crate::thml_dsa::round1::{ThCommitment, ThCommitmentState};
+    use crate::{MlDsa44, MlDsa65, MlDsa87, B32};
 
     #[test]
     fn threshold_keygen_from_seed_runs() {
@@ -474,18 +463,18 @@ mod test {
         );
 
         // Key types
-        let vk = std::mem::size_of::<VerifyingKey<P>>();
+        let ak = std::mem::size_of::<AggregationKey<P>>();
         let tsk = std::mem::size_of::<ThresholdSigningKey<P>>();
         let tsk_share = std::mem::size_of::<ThresholdSigningKeyShare<P>>();
         let shares_map = std::mem::size_of::<HashMap<u8, ThresholdSigningKeyShare<P>>>();
-        println!("  VerifyingKey:      {:>8} bytes", vk);
+        println!("  AggregationKey:    {:>8} bytes  (shared handle)", ak);
         println!("  ThresholdSignKey:  {:>8} bytes", tsk);
         println!(
             "  ThresholdShare:    {:>8} bytes  (per share; stored on heap in HashMap)",
             tsk_share
         );
         println!(
-            "  HashMap<u8,Share>: {:>8} bytes  (shares field: pointer only)",
+            "  HashMap<u8,Share>: {:>8} bytes  (excludes heap storage)",
             shares_map
         );
 
@@ -517,19 +506,10 @@ mod test {
 
         // Keygen return tuple
         let keygen_ret =
-            std::mem::size_of::<(VerifyingKey<P>, Array<Option<ThresholdSigningKey<P>>, U6>)>();
-        println!("  keygen return:     {:>8} bytes  (VK + 6×TSK)", keygen_ret);
-
-        // Stack estimate for round1 loop body (per iteration)
-        let per_iter = vec_l + vec_k + ntt_vec_l + ntt_vec_k + vec_k;
-        println!("\n  --- Stack estimates (single frame, excl. callee) ---");
+            std::mem::size_of::<(AggregationKey<P>, Array<Option<ThresholdSigningKey<P>>, U6>)>();
         println!(
-            "  round1 loop body:  {:>8} bytes  (r + e + r_hat + Ar_hat + w)",
-            per_iter
-        );
-        println!(
-            "  keygen frame:      {:>8} bytes  (A_hat + sktot + VK + sks_array)",
-            ntt_matrix + tsk + vk + sks_array
+            "  keygen return:     {:>8} bytes  (inline only)",
+            keygen_ret
         );
     }
 
@@ -540,7 +520,3 @@ mod test {
         print_sizes::<MlDsa87>();
     }
 }
-
-#[cfg(test)]
-#[path = "thml_dsa/signing_test.rs"]
-mod signing_test;

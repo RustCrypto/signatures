@@ -2,19 +2,23 @@
 //!
 //! For more details, refer to [Figure 6](https://eprint.iacr.org/2026/013.pdf) of the original paper 2026/013.
 
-use crate::ml_dsa::algebra::{add_assign, Vector};
-use crate::ml_dsa::crypto::H;
-use crate::ml_dsa::ntt::{mat_vec, Ntt, NttInverse};
-use crate::ml_dsa::MlDsaParams;
+use crate::algebra::{add_assign, Vector};
+use crate::ntt::{mat_vec, Ntt, NttInverse};
 use crate::thml_dsa::fvec::FVec;
 use crate::thml_dsa::sampling::sample_hyperball;
 use crate::thml_dsa::{
     Round1BroadcastData, Round1State, SigningError, SigningParams, ThresholdParams,
     ThresholdSigningKey,
 };
+use crate::MlDsaParams;
 use hybrid_array::typenum::{Unsigned, U23};
 use module_lattice::EncodedPolynomialSize;
 use rand_core::CryptoRng;
+use shake::{
+    digest::{ExtendableOutput, Update},
+    Shake256,
+};
+use std::sync::Arc;
 
 /// Commitment state for threshold signing round 1
 #[derive(Clone)]
@@ -28,55 +32,60 @@ pub struct ThCommitmentState<P: MlDsaParams> {
 /// Commitment output for threshold signing round 1
 #[derive(Clone)]
 pub struct ThCommitment<P: MlDsaParams> {
-    /// w = A * r_hat + e (high bits will be extracted later)
+    /// The commitment w = A*r + e in the coefficient domain.
     pub w: Vector<P::K>,
 }
 
-/// Pack commitment vectors into bytes using Q-bit encoding (23 bits per coefficient).
-/// This matches the Go implementation's PackW function.
+/// Encode the commitments in the little-endian format used by Go's PackW.
 ///
-/// Each polynomial has 256 coefficients, each encoded with 23 bits.
-/// Total bytes per polynomial: 23 * 256 / 8 = 736 bytes
-fn pack_w<P: MlDsaParams>(ws: &[Vector<P::K>]) -> Vec<u8> {
-    const POLY_Q_SIZE: usize = EncodedPolynomialSize::<U23>::USIZE;
-    let single_commitment_size = P::K::USIZE * POLY_Q_SIZE;
-    let mut buf = vec![0u8; ws.len() * single_commitment_size];
+/// Eight 23-bit coefficients occupy 184 bits, exactly 23 bytes. Write
+/// two whole words and the low seven bytes of a third. Each polynomial
+/// contains 32 such groups, so there are no padding bits.
+fn pack_w<P: MlDsaParams>(ws: &[Vector<P::K>]) -> Arc<[u8]> {
+    let len = ws.len() * P::K::USIZE * EncodedPolynomialSize::<U23>::USIZE;
 
-    let mut offset = 0;
-    for w in ws {
-        for poly in w.0.iter() {
-            // Pack polynomial with 23-bit encoding (matches Go's PolyPackW)
-            let mut v: u32 = 0;
-            let mut j: u32 = 0;
-            let mut k: usize = 0;
+    // Fill a single shared buffer before giving round two a reference.
+    let mut packed = Arc::<[u8]>::from_iter(std::iter::repeat_n(0, len));
+    let buf = Arc::get_mut(&mut packed).expect("new allocation");
+    let (blocks, _) = buf.as_chunks_mut::<23>();
+    let groups = ws
+        .iter()
+        .flat_map(|w| &w.0)
+        .flat_map(|poly| poly.0.as_chunks::<8>().0);
 
-            for coeff in poly.0.iter() {
-                v |= coeff.0 << j;
-                j += 23;
-                while j >= 8 {
-                    buf[offset + k] = v as u8;
-                    v >>= 8;
-                    j -= 8;
-                    k += 1;
-                }
-            }
-            offset += POLY_Q_SIZE;
-        }
+    for (block, group) in blocks.iter_mut().zip(groups) {
+        // Coefficient i starts at bit 23*i. The word boundaries split
+        // c after 64 - 2*23 = 18 bits and f after 128 - 5*23 = 13.
+        let [a, b, c, d, e, f, g, h] = group.map(|x| u64::from(x.0));
+        let lo = a | (b << 23) | (c << 46);
+        let mid = (c >> 18) | (d << 5) | (e << 28) | (f << 51);
+        let hi = (f >> 13) | (g << 10) | (h << 33);
+        block[..8].copy_from_slice(&lo.to_le_bytes());
+        block[8..16].copy_from_slice(&mid.to_le_bytes());
+        block[16..].copy_from_slice(&hi.to_le_bytes()[..7]);
     }
-
-    buf
+    packed
 }
 
-/// Round 1: Sample commitments and generate commitment hash.
+/// Bind a packed opening to its sender and the hash of the group key.
+/// Round three checks this exact transcript before deriving a challenge.
+pub(super) fn commitment_hash(tr: &crate::B64, sender: u8, packed: &[u8]) -> [u8; 32] {
+    let mut hash = [0u8; 32];
+    Shake256::default()
+        .chain(tr)
+        .chain([sender])
+        .chain(packed)
+        .finalize_xof_into(&mut hash);
+    hash
+}
+
+/// Sample and commit to a batch of openings (ShareSign_1 in Figure 6).
 ///
-/// This implements ShareSign_1 from the threshold protocol:
-/// 1. Sample (r, e) from hyperball surface with radius r_prime
-/// 2. Compute w = A * NTT(r) + e
-/// 3. Pack w and compute commitment hash H(tr || id || w_packed)
-///
-/// Returns (broadcast_data, state) where:
-/// - broadcast_data contains the commitment hash to broadcast to other parties
-/// - state contains the secret (r, e) values and w vectors for later rounds
+/// For each candidate, sample (r, e) on the hyperball surface of radius
+/// `r_prime` and round the coordinates. The public matrix is stored in
+/// the transform domain, so w = NTT_inverse(A_hat * NTT(r)) + e.
+/// Broadcast H(tr || id || w_packed) and keep the secret samples and
+/// openings for the following rounds.
 pub fn round1<P: MlDsaParams, R: CryptoRng>(
     sk: &ThresholdSigningKey<P>,
     params: &ThresholdParams,
@@ -109,23 +118,16 @@ pub fn round1<P: MlDsaParams, R: CryptoRng>(
 
         // Compute w = A*r + e. Only the matrix product is in the NTT
         // domain, so add the error after the inverse transform.
-        let mut w = mat_vec(&sk.A_hat, &r.ntt()).ntt_inverse();
+        let mut w = mat_vec(sk.aggregation_key.matrix(), &r.ntt()).ntt_inverse();
         add_assign(&mut w, &e);
 
         ws.push(w);
         fvec_states.push(fvec);
     }
 
-    // Step 3: Compute commitment hash: H(tr || id || w_packed)
-    // Compute packed w for hashing
+    // Commit to the exact opening that round two will reveal.
     let w_packed = pack_w::<P>(&ws);
-
-    let mut commitment_hash = [0u8; 32];
-    H::default()
-        .absorb(&sk.tr)
-        .absorb(&[sk.id])
-        .absorb(&w_packed)
-        .squeeze(&mut commitment_hash);
+    let commitment_hash = commitment_hash(&sk.tr, sk.id, &w_packed);
 
     Ok((
         Round1BroadcastData {
@@ -143,12 +145,12 @@ pub fn round1<P: MlDsaParams, R: CryptoRng>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ml_dsa::util::B32;
-    use crate::ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
     use crate::thml_dsa::{
         get_threshold_params_for_type, round3::aggregate_commitments, threshold_keygen_from_seed,
         Round2BroadcastData, SigningParams, ThmldsaVariantMarker,
     };
+    use crate::B32;
+    use crate::{MlDsa44, MlDsa65, MlDsa87};
 
     fn round1_runs_for<P: MlDsaParams + ThmldsaVariantMarker>() {
         let seed = B32::default();
@@ -223,7 +225,7 @@ mod tests {
             state.w
         );
 
-        msg.w_packed.pop();
+        msg.w_packed = msg.w_packed[..expected_size - 1].into();
         assert_eq!(
             aggregate_commitments::<P>(&[msg], &params),
             Err(SigningError::InvalidState)
