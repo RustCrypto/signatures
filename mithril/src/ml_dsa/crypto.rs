@@ -1,5 +1,5 @@
 use hybrid_array::Array;
-use sha3::{
+use shake::{
     digest::{ExtendableOutput, XofReader},
     Shake128, Shake256,
 };

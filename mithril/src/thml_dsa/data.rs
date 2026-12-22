@@ -26,18 +26,6 @@ pub struct Round1BroadcastData {
     pub commitment_hash: [u8; 32],
 }
 
-impl Round1BroadcastData {
-    /// Serialize to bytes using postcard (network-friendly binary).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-
-    /// Deserialize from postcard bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
-    }
-}
-
 impl serde::Serialize for Round1BroadcastData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let is_human_readable = serializer.is_human_readable();
@@ -161,18 +149,6 @@ pub struct Round2BroadcastData {
     pub w_packed: Vec<u8>,
 }
 
-impl Round2BroadcastData {
-    /// Serialize to bytes using postcard (network-friendly binary).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-
-    /// Deserialize from postcard bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
-    }
-}
-
 impl serde::Serialize for Round2BroadcastData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let is_human_readable = serializer.is_human_readable();
@@ -282,18 +258,6 @@ pub struct Round3BroadcastData {
     pub responses: Vec<u8>,
 }
 
-impl Round3BroadcastData {
-    /// Serialize to bytes using postcard (network-friendly binary).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-
-    /// Deserialize from postcard bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
-    }
-}
-
 impl serde::Serialize for Round3BroadcastData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let is_human_readable = serializer.is_human_readable();
@@ -394,18 +358,6 @@ pub struct SigningOutput {
     pub signature: Vec<u8>,
 }
 
-impl SigningOutput {
-    /// Serialize to bytes using postcard (network-friendly binary).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-
-    /// Deserialize from postcard bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
-    }
-}
-
 impl serde::Serialize for SigningOutput {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let is_human_readable = serializer.is_human_readable();
@@ -491,47 +443,30 @@ impl<'de> serde::Deserialize<'de> for SigningOutput {
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+    use serde_json::json;
 
-    #[test]
-    fn round1_broadcast_postcard_roundtrip() {
-        let original = Round1BroadcastData {
-            sender: 7,
-            commitment_hash: [0xab; 32],
-        };
-
-        let bytes = original.to_bytes().unwrap();
-        let deserialized = Round1BroadcastData::from_bytes(&bytes).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.commitment_hash, deserialized.commitment_hash);
-    }
-
+    // Pin the field names and hex strings independently of the encoder.
+    // Serde can also deliver a struct as a sequence in declaration order.
     #[test]
     fn round1_broadcast_serde_json_hex() {
         let original = Round1BroadcastData {
             sender: 7,
             commitment_hash: [0xab; 32],
         };
+        let expected = json!({"sender": 7, "commitment_hash": "ab".repeat(32)});
+        assert_eq!(serde_json::to_value(&original).unwrap(), expected);
 
-        let expected_hex = hex::encode(original.commitment_hash);
-        let json = serde_json::to_string(&original).unwrap();
-        assert!(json.contains(&expected_hex));
-
-        let deserialized: Round1BroadcastData = serde_json::from_str(&json).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.commitment_hash, deserialized.commitment_hash);
+        let decoded: Round1BroadcastData = serde_json::from_value(expected).unwrap();
+        assert_eq!(decoded.sender, original.sender);
+        assert_eq!(decoded.commitment_hash, original.commitment_hash);
     }
 
     #[test]
-    fn round2_broadcast_postcard_roundtrip() {
-        let original = Round2BroadcastData {
-            sender: 3,
-            w_packed: vec![0x77, 0x10, 0x20, 0x33],
-        };
-
-        let bytes = original.to_bytes().unwrap();
-        let deserialized = Round2BroadcastData::from_bytes(&bytes).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.w_packed, deserialized.w_packed);
+    fn round1_broadcast_serde_sequence() {
+        let decoded: Round1BroadcastData =
+            serde_json::from_value(json!([7, "ab".repeat(32)])).unwrap();
+        assert_eq!(decoded.sender, 7);
+        assert_eq!(decoded.commitment_hash, [0xab; 32]);
     }
 
     #[test]
@@ -540,27 +475,19 @@ mod wire_tests {
             sender: 3,
             w_packed: vec![0x77, 0x10, 0x20, 0x33],
         };
+        let expected = json!({"sender": 3, "w_packed": "77102033"});
+        assert_eq!(serde_json::to_value(&original).unwrap(), expected);
 
-        let expected_hex = hex::encode(&original.w_packed);
-        let json = serde_json::to_string(&original).unwrap();
-        assert!(json.contains(&expected_hex));
-
-        let deserialized: Round2BroadcastData = serde_json::from_str(&json).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.w_packed, deserialized.w_packed);
+        let decoded: Round2BroadcastData = serde_json::from_value(expected).unwrap();
+        assert_eq!(decoded.sender, original.sender);
+        assert_eq!(decoded.w_packed, original.w_packed);
     }
 
     #[test]
-    fn round3_broadcast_postcard_roundtrip() {
-        let original = Round3BroadcastData {
-            sender: 2,
-            responses: vec![0x01, 0x02, 0x03, 0x04, 0xff],
-        };
-
-        let bytes = original.to_bytes().unwrap();
-        let deserialized = Round3BroadcastData::from_bytes(&bytes).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.responses, deserialized.responses);
+    fn round2_broadcast_serde_sequence() {
+        let decoded: Round2BroadcastData = serde_json::from_str(r#"[3,"77102033"]"#).unwrap();
+        assert_eq!(decoded.sender, 3);
+        assert_eq!(decoded.w_packed, [0x77, 0x10, 0x20, 0x33]);
     }
 
     #[test]
@@ -569,25 +496,19 @@ mod wire_tests {
             sender: 2,
             responses: vec![0x01, 0x02, 0x03, 0x04, 0xff],
         };
+        let expected = json!({"sender": 2, "responses": "01020304ff"});
+        assert_eq!(serde_json::to_value(&original).unwrap(), expected);
 
-        let expected_hex = hex::encode(&original.responses);
-        let json = serde_json::to_string(&original).unwrap();
-        assert!(json.contains(&expected_hex));
-
-        let deserialized: Round3BroadcastData = serde_json::from_str(&json).unwrap();
-        assert_eq!(original.sender, deserialized.sender);
-        assert_eq!(original.responses, deserialized.responses);
+        let decoded: Round3BroadcastData = serde_json::from_value(expected).unwrap();
+        assert_eq!(decoded.sender, original.sender);
+        assert_eq!(decoded.responses, original.responses);
     }
 
     #[test]
-    fn signing_output_postcard_roundtrip() {
-        let original = SigningOutput {
-            signature: vec![0xaa, 0xbb, 0xcc],
-        };
-
-        let bytes = original.to_bytes().unwrap();
-        let deserialized = SigningOutput::from_bytes(&bytes).unwrap();
-        assert_eq!(original.signature, deserialized.signature);
+    fn round3_broadcast_serde_sequence() {
+        let decoded: Round3BroadcastData = serde_json::from_str(r#"[2,"01020304ff"]"#).unwrap();
+        assert_eq!(decoded.sender, 2);
+        assert_eq!(decoded.responses, [0x01, 0x02, 0x03, 0x04, 0xff]);
     }
 
     #[test]
@@ -595,12 +516,32 @@ mod wire_tests {
         let original = SigningOutput {
             signature: vec![0xaa, 0xbb, 0xcc],
         };
+        let expected = json!({"signature": "aabbcc"});
+        assert_eq!(serde_json::to_value(&original).unwrap(), expected);
 
-        let expected_hex = hex::encode(&original.signature);
-        let json = serde_json::to_string(&original).unwrap();
-        assert!(json.contains(&expected_hex));
+        let decoded: SigningOutput = serde_json::from_value(expected).unwrap();
+        assert_eq!(decoded.signature, original.signature);
+    }
 
-        let deserialized: SigningOutput = serde_json::from_str(&json).unwrap();
-        assert_eq!(original.signature, deserialized.signature);
+    #[test]
+    fn signing_output_serde_sequence() {
+        let decoded: SigningOutput = serde_json::from_str(r#"["aabbcc"]"#).unwrap();
+        assert_eq!(decoded.signature, [0xaa, 0xbb, 0xcc]);
+    }
+
+    #[test]
+    fn reject_invalid_hex_and_commitment_lengths() {
+        for len in [31, 33] {
+            let hash = "ab".repeat(len);
+            let object = json!({"sender": 7, "commitment_hash": hash});
+            assert!(serde_json::from_value::<Round1BroadcastData>(object).is_err());
+            assert!(serde_json::from_value::<Round1BroadcastData>(json!([7, hash])).is_err());
+        }
+        assert!(serde_json::from_str::<Round2BroadcastData>(r#"[3,"0"]"#).is_err());
+        assert!(
+            serde_json::from_str::<Round3BroadcastData>(r#"{"sender":2,"responses":"zz"}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<SigningOutput>(r#"["xyz"]"#).is_err());
     }
 }
