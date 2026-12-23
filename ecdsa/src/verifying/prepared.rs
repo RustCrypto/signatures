@@ -23,13 +23,18 @@ impl<C: EcdsaCurve + CurveArithmetic> VerifyingKey<C> {
     /// Trades setup time and heap space for fewer doublings per signature.
     /// Stores 3072 affine points for P-384 and 4096 for P-521.
     /// Table accesses depend on the message digest and signature.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the precomputed tables are too large for the target address space.
     pub fn prepare(&self) -> impl Verifier<Signature<C>> + PrehashVerifier<Signature<C>> + use<C>
     where
         C: DigestAlgorithm,
     {
         let rows = Scalar::<C>::NUM_BITS.div_ceil(MAX_COLUMNS * TEETH);
         let columns = Scalar::<C>::NUM_BITS.div_ceil(rows * TEETH);
-        let mut tables = vec![AffinePoint::<C>::default(); 2 * rows as usize * SIZE];
+        let points_per_base = usize::try_from(rows).expect("too many comb rows") * SIZE;
+        let mut tables = vec![AffinePoint::<C>::default(); 2 * points_per_base];
         let bases = [
             ProjectivePoint::<C>::generator(),
             (*self.inner.as_affine()).into(),
@@ -37,7 +42,7 @@ impl<C: EcdsaCurve + CurveArithmetic> VerifyingKey<C> {
         let mut sums = vec![ProjectivePoint::<C>::identity(); SIZE];
         for (mut point, half) in bases
             .into_iter()
-            .zip(tables.chunks_exact_mut(rows as usize * SIZE))
+            .zip(tables.chunks_exact_mut(points_per_base))
         {
             for table in half.chunks_exact_mut(SIZE) {
                 // Each tooth advances by 2^columns. Store all subset sums.
@@ -71,7 +76,7 @@ impl<C: EcdsaCurve + CurveArithmetic> PrehashVerifier<Signature<C>> for Prepared
                 sum = sum.double();
                 for (scalar, tables) in scalars
                     .iter()
-                    .zip(self.tables.chunks_exact(self.tables.len() / 2))
+                    .zip(self.tables.chunks_exact(self.tables.len().div_ceil(2)))
                 {
                     let mut bit = col;
                     for table in tables.chunks_exact(SIZE) {
