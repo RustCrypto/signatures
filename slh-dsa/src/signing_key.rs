@@ -2,12 +2,13 @@ use crate::address::{ForsTree, WotsHash};
 use crate::signature_encoding::Signature;
 use crate::util::split_digest;
 use crate::verifying_key::VerifyingKey;
-use crate::{ParameterSet, PkSeed, Sha2L1, Sha2L35, Shake, VerifyingKeyLen};
+use crate::{ParameterSet, PkSeed, Sha2, Shake, VerifyingKeyLen};
 use ::signature::{
     Error, KeypairRef, MultipartSigner, RandomizedMultipartSigner, RandomizedSigner, Signer,
     rand_core::{CryptoRng, TryCryptoRng},
 };
 use ctutils::{Choice, CtEq};
+use digest::block_api::EagerHash;
 use hybrid_array::{Array, ArraySize};
 use typenum::{Prod, Quot, U, U2, U3, U16, U24, U32, Unsigned};
 
@@ -388,14 +389,14 @@ impl<P: ParameterSet> SignatureAlgorithmIdentifier for SigningKey<P> {
         Signature::<P>::ALGORITHM_IDENTIFIER;
 }
 
-impl<M> SigningKeyLen for Sha2L1<U16, M> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U16, M, F, H> {
     type SkLen = U<{ 4 * 16 }>;
 }
 
-impl<M> SigningKeyLen for Sha2L35<U24, M> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U24, M, F, H> {
     type SkLen = U<{ 4 * 24 }>;
 }
-impl<M> SigningKeyLen for Sha2L35<U32, M> {
+impl<M, F: EagerHash, H: EagerHash> SigningKeyLen for Sha2<U32, M, F, H> {
     type SkLen = U<{ 4 * 32 }>;
 }
 
