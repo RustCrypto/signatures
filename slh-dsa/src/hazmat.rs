@@ -21,7 +21,7 @@ use typenum::Unsigned;
 
 use signature::Error;
 
-use crate::{ParameterSet, PkSeed, SkPrf, SkSeed, address::WotsHash, xmss::XmssSig};
+use crate::{ParameterSet, PkSeed, SkPrf, SkSeed, address::WotsHash, wots::WotsSig};
 
 /// Hash length `n`, in bytes.
 #[must_use]
@@ -35,85 +35,102 @@ pub fn m<P: ParameterSet>() -> usize {
     P::M::USIZE
 }
 
-/// XMSS tree height `h'`; a tree has `2^h'` leaves.
+/// Height `h'` of the parameter set's XMSS trees.
 #[must_use]
 pub fn tree_height<P: ParameterSet>() -> u32 {
     P::HPrime::U32
 }
 
-/// Length of an XMSS signature (WOTS+ signature, then authentication path), in bytes.
+/// Largest tree height the XMSS functions accept: leaf and node indices are 32-bit address words.
+pub const MAX_HEIGHT: u32 = 32;
+
+/// Length of an XMSS signature for a tree of `height` (WOTS+ signature, then authentication
+/// path), in bytes.
 #[must_use]
-pub fn xmss_sig_len<P: ParameterSet>() -> usize {
-    XmssSig::<P>::SIZE
+pub fn xmss_sig_len<P: ParameterSet>(height: u32) -> usize {
+    WotsSig::<P>::SIZE + height as usize * P::N::USIZE
 }
 
-/// Root of the XMSS tree at `layer` and `tree` (FIPS 205 Algorithm 9 at height `h'`).
+/// Root of the XMSS tree of `height` at `layer` and `tree` (FIPS 205 Algorithm 9). The tree has
+/// `2^height` leaves, each one WOTS+ key generation; at `h'` it is the SLH-DSA XMSS tree.
 ///
 /// `sk_seed`, `pk_seed` and `root` are `n` bytes.
 ///
 /// # Panics
 ///
-/// If a slice has the wrong length.
+/// If a slice has the wrong length, or `height` exceeds [`MAX_HEIGHT`].
 pub fn xmss_root<P: ParameterSet>(
     sk_seed: &[u8],
     pk_seed: &[u8],
     layer: u32,
     tree: u64,
+    height: u32,
     root: &mut [u8],
 ) {
+    check_height(height);
     let suite = P::new_from_pk_seed(&PkSeed(array(pk_seed)));
     let mut sk_seed = SkSeed(array(sk_seed));
-    let node = suite.xmss_node(&sk_seed, 0, P::HPrime::U32, &adrs(layer, tree));
+    let node = node(&suite, &sk_seed, 0, height, &adrs(layer, tree));
     wipe(&mut sk_seed.0);
     root.copy_from_slice(&node);
 }
 
-/// Signs the `n`-byte `msg` with leaf `idx` of the XMSS tree at `layer` and `tree`
+/// Signs the `n`-byte `msg` with leaf `idx` of the XMSS tree of `height` at `layer` and `tree`
 /// (FIPS 205 Algorithm 10).
 ///
 /// `sk_seed` and `pk_seed` are `n` bytes, `sig` is [`xmss_sig_len`] bytes, and `idx` is below
-/// `2^h'`.
+/// `2^height`.
 ///
 /// # Panics
 ///
-/// If a slice has the wrong length, or `idx` is out of range.
+/// If a slice has the wrong length, `height` exceeds [`MAX_HEIGHT`], or `idx` is out of range.
+#[allow(clippy::too_many_arguments)]
 pub fn xmss_sign<P: ParameterSet>(
     msg: &[u8],
     sk_seed: &[u8],
     pk_seed: &[u8],
     layer: u32,
     tree: u64,
+    height: u32,
     idx: u32,
     sig: &mut [u8],
 ) {
-    assert!(idx < 1 << P::HPrime::U32, "XMSS leaf index out of range");
+    check_height(height);
+    assert!(leaf_in_range(idx, height), "XMSS leaf index out of range");
     assert_eq!(
         sig.len(),
-        xmss_sig_len::<P>(),
+        xmss_sig_len::<P>(height),
         "XMSS signature length mismatch"
     );
     let msg = array(msg);
     let suite = P::new_from_pk_seed(&PkSeed(array(pk_seed)));
     let mut sk_seed = SkSeed(array(sk_seed));
-    let xmss_sig = suite.xmss_sign(&msg, &sk_seed, idx, &adrs(layer, tree));
+    let mut adrs = adrs(layer, tree);
+    adrs.key_pair_adrs.set(idx);
+
+    let (wots, auth) = sig.split_at_mut(WotsSig::<P>::SIZE);
+    suite.wots_sign(&msg, &sk_seed, &adrs).write_to(wots);
+    for (j, node) in (0..height).zip(auth.chunks_exact_mut(P::N::USIZE)) {
+        node.copy_from_slice(&self::node(&suite, &sk_seed, (idx >> j) ^ 1, j, &adrs));
+    }
     wipe(&mut sk_seed.0);
-    xmss_sig.write_to(sig);
 }
 
-/// Writes to `root` the XMSS root implied by `sig` over the `n`-byte `msg` at leaf `idx` of
-/// the tree at `layer` and `tree` (FIPS 205 Algorithm 11). A signature is valid if this equals
-/// the tree's root.
+/// Writes to `root` the root implied by `sig` over the `n`-byte `msg` at leaf `idx` of the XMSS
+/// tree of `height` at `layer` and `tree` (FIPS 205 Algorithm 11). A signature is valid if this
+/// equals the tree's root.
 ///
 /// `pk_seed` and `root` are `n` bytes.
 ///
 /// # Errors
 ///
-/// If `sig` is not [`xmss_sig_len`] bytes or `idx` is not below `2^h'`, leaving `root`
+/// If `sig` is not [`xmss_sig_len`] bytes or `idx` is not below `2^height`, leaving `root`
 /// unchanged.
 ///
 /// # Panics
 ///
-/// If `msg`, `pk_seed` or `root` has the wrong length.
+/// If `msg`, `pk_seed` or `root` has the wrong length, or `height` exceeds [`MAX_HEIGHT`].
+#[allow(clippy::too_many_arguments)]
 pub fn xmss_pk_from_sig<P: ParameterSet>(
     idx: u32,
     sig: &[u8],
@@ -121,14 +138,31 @@ pub fn xmss_pk_from_sig<P: ParameterSet>(
     pk_seed: &[u8],
     layer: u32,
     tree: u64,
+    height: u32,
     root: &mut [u8],
 ) -> Result<(), Error> {
-    if idx >= 1 << P::HPrime::U32 {
+    check_height(height);
+    if !leaf_in_range(idx, height) || sig.len() != xmss_sig_len::<P>(height) {
         return Err(Error::new());
     }
-    let xmss_sig = XmssSig::<P>::try_from(sig).map_err(|()| Error::new())?;
+    let (wots, auth) = sig.split_at(WotsSig::<P>::SIZE);
+    let wots = WotsSig::<P>::try_from(wots).map_err(|()| Error::new())?;
     let suite = P::new_from_pk_seed(&PkSeed(array(pk_seed)));
-    let node = suite.xmss_pk_from_sig(idx, &xmss_sig, &array(msg), &adrs(layer, tree));
+    let mut adrs = adrs(layer, tree);
+    adrs.key_pair_adrs.set(idx);
+
+    let mut node = suite.wots_pk_from_sig(&wots, &array(msg), &adrs);
+    let mut adrs = adrs.tree_adrs();
+    for (j, sibling) in (0..height).zip(auth.chunks_exact(P::N::USIZE)) {
+        let sibling = array(sibling);
+        adrs.tree_height.set(j + 1);
+        adrs.tree_index.set(idx.checked_shr(j + 1).unwrap_or(0));
+        node = if (idx >> j) & 1 == 0 {
+            suite.h(&adrs, &node, &sibling)
+        } else {
+            suite.h(&adrs, &sibling, &node)
+        };
+    }
     root.copy_from_slice(&node);
     Ok(())
 }
@@ -171,6 +205,36 @@ pub fn h_msg<P: ParameterSet>(
     out.copy_from_slice(&digest);
 }
 
+/// FIPS 205 Algorithm 9 at any height up to [`MAX_HEIGHT`].
+fn node<P: ParameterSet>(
+    suite: &P,
+    sk_seed: &SkSeed<P::N>,
+    i: u32,
+    height: u32,
+    adrs: &WotsHash,
+) -> Array<u8, P::N> {
+    if height == 0 {
+        let mut adrs = adrs.clone();
+        adrs.key_pair_adrs.set(i);
+        suite.wots_pk_gen(sk_seed, &adrs)
+    } else {
+        let left = node(suite, sk_seed, 2 * i, height - 1, adrs);
+        let right = node(suite, sk_seed, 2 * i + 1, height - 1, adrs);
+        let mut adrs = adrs.tree_adrs();
+        adrs.tree_height.set(height);
+        adrs.tree_index.set(i);
+        suite.h(&adrs, &left, &right)
+    }
+}
+
+fn leaf_in_range(idx: u32, height: u32) -> bool {
+    u64::from(idx) < 1 << height
+}
+
+fn check_height(height: u32) {
+    assert!(height <= MAX_HEIGHT, "XMSS tree height out of range");
+}
+
 fn adrs(layer: u32, tree: u64) -> WotsHash {
     let mut adrs = WotsHash::default();
     adrs.layer_adrs.set(layer);
@@ -203,13 +267,16 @@ mod tests {
     const SK_SEED: [u8; 16] = [1; 16];
     const SK_PRF: [u8; 16] = [2; 16];
     const PK_SEED: [u8; 16] = [3; 16];
+    /// `h'` of both SHA2-128f and SHAKE-128f.
+    const H: u32 = 3;
 
     #[test]
     fn sizes_match_sha2_128f() {
         assert_eq!(n::<P>(), 16);
         assert_eq!(m::<P>(), 34);
-        assert_eq!(tree_height::<P>(), 3);
-        assert_eq!(xmss_sig_len::<P>(), 35 * 16 + 3 * 16);
+        assert_eq!(H, 3);
+        assert_eq!(xmss_sig_len::<P>(H), 35 * 16 + 3 * 16);
+        assert_eq!(xmss_sig_len::<P>(2), 35 * 16 + 2 * 16);
     }
 
     /// The top-layer tree's root is SLH-DSA's public root.
@@ -219,7 +286,7 @@ mod tests {
         let vk = sk.as_ref().to_bytes();
         let top = <P as crate::hypertree::HypertreeParams>::D::U32 - 1;
         let mut root = [0; 16];
-        xmss_root::<P>(&SK_SEED, &PK_SEED, top, 0, &mut root);
+        xmss_root::<P>(&SK_SEED, &PK_SEED, top, 0, H, &mut root);
         assert_eq!(&vk[..16], &PK_SEED);
         assert_eq!(&vk[16..], &root);
     }
@@ -227,23 +294,138 @@ mod tests {
     #[test]
     fn every_leaf_signs_and_verifies() {
         let mut root = [0; 16];
-        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, &mut root);
+        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, H, &mut root);
         let msg = [7; 16];
         for idx in 0..8 {
             let mut sig = [0; 35 * 16 + 3 * 16];
-            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, idx, &mut sig);
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, H, idx, &mut sig);
             let mut recovered = [0; 16];
-            xmss_pk_from_sig::<P>(idx, &sig, &msg, &PK_SEED, 0, 0, &mut recovered).unwrap();
+            xmss_pk_from_sig::<P>(idx, &sig, &msg, &PK_SEED, 0, 0, H, &mut recovered).unwrap();
             assert_eq!(recovered, root);
 
             let mut wrong = [0; 16];
-            xmss_pk_from_sig::<P>(idx, &sig, &[8; 16], &PK_SEED, 0, 0, &mut wrong).unwrap();
+            xmss_pk_from_sig::<P>(idx, &sig, &[8; 16], &PK_SEED, 0, 0, H, &mut wrong).unwrap();
             assert_ne!(wrong, root);
 
             let mut other_leaf = [0; 16];
-            xmss_pk_from_sig::<P>(idx ^ 1, &sig, &msg, &PK_SEED, 0, 0, &mut other_leaf).unwrap();
+            xmss_pk_from_sig::<P>(idx ^ 1, &sig, &msg, &PK_SEED, 0, 0, H, &mut other_leaf).unwrap();
             assert_ne!(other_leaf, root);
         }
+    }
+
+    #[test]
+    fn every_leaf_of_a_four_leaf_tree_signs_and_verifies() {
+        let mut root = [0; 16];
+        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, 2, &mut root);
+        let msg = [7; 16];
+        for idx in 0..4 {
+            let mut sig = [0; 35 * 16 + 2 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, 2, idx, &mut sig);
+            let mut recovered = [0; 16];
+            xmss_pk_from_sig::<P>(idx, &sig, &msg, &PK_SEED, 0, 0, 2, &mut recovered).unwrap();
+            assert_eq!(recovered, root);
+
+            let mut wrong = [0; 16];
+            xmss_pk_from_sig::<P>(idx, &sig, &[8; 16], &PK_SEED, 0, 0, 2, &mut wrong).unwrap();
+            assert_ne!(wrong, root);
+
+            let mut other_leaf = [0; 16];
+            xmss_pk_from_sig::<P>(idx ^ 1, &sig, &msg, &PK_SEED, 0, 0, 2, &mut other_leaf).unwrap();
+            assert_ne!(other_leaf, root);
+        }
+    }
+
+    #[test]
+    fn every_leaf_of_a_tree_taller_than_h_prime_signs_and_verifies() {
+        let mut root = [0; 16];
+        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, 5, &mut root);
+        let msg = [7; 16];
+        for idx in 0..32 {
+            let mut sig = [0; 35 * 16 + 5 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, 5, idx, &mut sig);
+            let mut recovered = [0; 16];
+            xmss_pk_from_sig::<P>(idx, &sig, &msg, &PK_SEED, 0, 0, 5, &mut recovered).unwrap();
+            assert_eq!(recovered, root);
+        }
+    }
+
+    /// A shorter tree is the leftmost subtree of a taller one.
+    #[test]
+    fn a_shorter_tree_is_the_left_subtree() {
+        let msg = [7; 16];
+        let mut tall_root = [0; 16];
+        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, 5, &mut tall_root);
+        for idx in 0..4 {
+            let mut short = [0; 35 * 16 + 2 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, 2, idx, &mut short);
+            let mut tall = [0; 35 * 16 + 5 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, 5, idx, &mut tall);
+            assert_eq!(short[..], tall[..short.len()]);
+
+            let mut recovered = [0; 16];
+            xmss_pk_from_sig::<P>(idx, &tall, &msg, &PK_SEED, 0, 0, 5, &mut recovered).unwrap();
+            assert_eq!(recovered, tall_root);
+        }
+    }
+
+    /// At the largest height every 32-bit leaf index is in range.
+    #[test]
+    fn the_largest_height_accepts_every_leaf_index() {
+        let sig = [0; 35 * 16 + 32 * 16];
+        let mut root = [0; 16];
+        for idx in [0, 1 << 31, u32::MAX] {
+            assert!(
+                xmss_pk_from_sig::<P>(idx, &sig, &[0; 16], &PK_SEED, 0, 0, 32, &mut root).is_ok()
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "XMSS tree height out of range")]
+    fn a_height_above_the_maximum_panics() {
+        let mut sig = [0; 35 * 16 + 33 * 16];
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 33, 0, &mut sig);
+    }
+
+    /// Below `h'` a tree is the leftmost subtree of the SLH-DSA XMSS tree.
+    #[test]
+    fn a_four_leaf_tree_is_the_left_subtree() {
+        let msg = [7; 16];
+        let mut full_root = [0; 16];
+        xmss_root::<P>(&SK_SEED, &PK_SEED, 0, 0, H, &mut full_root);
+        for idx in 0..4 {
+            let mut short = [0; 35 * 16 + 2 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, 2, idx, &mut short);
+            let mut full = [0; 35 * 16 + 3 * 16];
+            xmss_sign::<P>(&msg, &SK_SEED, &PK_SEED, 0, 0, H, idx, &mut full);
+            assert_eq!(short[..], full[..short.len()]);
+
+            let mut recovered = [0; 16];
+            xmss_pk_from_sig::<P>(idx, &full, &msg, &PK_SEED, 0, 0, H, &mut recovered).unwrap();
+            assert_eq!(recovered, full_root);
+        }
+    }
+
+    #[test]
+    fn a_signature_for_another_height_is_an_error() {
+        let mut sig = [0; 35 * 16 + 3 * 16];
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, H, 0, &mut sig);
+        let mut root = [9; 16];
+        assert!(xmss_pk_from_sig::<P>(0, &sig, &[0; 16], &PK_SEED, 0, 0, 2, &mut root).is_err());
+        assert!(
+            xmss_pk_from_sig::<P>(
+                4,
+                &sig[..35 * 16 + 2 * 16],
+                &[0; 16],
+                &PK_SEED,
+                0,
+                0,
+                2,
+                &mut root
+            )
+            .is_err()
+        );
+        assert_eq!(root, [9; 16]);
     }
 
     /// Same vectors as the `xmss` tests (generated by slh-dsa-py).
@@ -251,11 +433,11 @@ mod tests {
     fn xmss_matches_the_reference_vectors() {
         type S = crate::Shake128f;
         let mut root = [0; 16];
-        xmss_root::<S>(&[1; 16], &[2; 16], 0, 0, &mut root);
+        xmss_root::<S>(&[1; 16], &[2; 16], 0, 0, H, &mut root);
         assert_eq!(root, hex!("94e24679fb2460b97332db131c38bec9"));
 
         let mut sig = [0; 35 * 16 + 3 * 16];
-        xmss_sign::<S>(&[3; 16], &[1; 16], &[2; 16], 0, 0, 3, &mut sig);
+        xmss_sign::<S>(&[3; 16], &[1; 16], &[2; 16], 0, 0, H, 3, &mut sig);
         let expected = hex!(
             "
         a77a0b07e558b023f653a954d886ac66ded67b313f9db7fd93da00686be66a3f
@@ -285,38 +467,38 @@ mod tests {
     #[should_panic(expected = "XMSS leaf index out of range")]
     fn leaf_index_out_of_range_panics() {
         let mut sig = [0; 35 * 16 + 3 * 16];
-        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 8, &mut sig);
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, H, 8, &mut sig);
     }
 
     #[test]
     #[should_panic(expected = "XMSS signature length mismatch")]
     fn signing_into_a_short_buffer_panics() {
         let mut sig = [0; 35 * 16 + 3 * 16 - 1];
-        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 0, &mut sig);
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, H, 0, &mut sig);
     }
 
     #[test]
     #[should_panic(expected = "XMSS signature length mismatch")]
     fn signing_into_a_long_buffer_panics() {
         let mut sig = [0; 35 * 16 + 3 * 16 + 1];
-        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 0, &mut sig);
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, H, 0, &mut sig);
     }
 
     #[test]
     fn a_malformed_signature_is_an_error() {
         let mut sig = [0; 35 * 16 + 3 * 16];
-        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 0, &mut sig);
+        xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, H, 0, &mut sig);
         let mut root = [9; 16];
         for bad_len in [0, sig.len() - 1, sig.len() + 1] {
             let bad = [0; 35 * 16 + 3 * 16 + 1];
             assert!(
-                xmss_pk_from_sig::<P>(0, &bad[..bad_len], &[0; 16], &PK_SEED, 0, 0, &mut root)
+                xmss_pk_from_sig::<P>(0, &bad[..bad_len], &[0; 16], &PK_SEED, 0, 0, H, &mut root)
                     .is_err()
             );
         }
-        assert!(xmss_pk_from_sig::<P>(8, &sig, &[0; 16], &PK_SEED, 0, 0, &mut root).is_err());
+        assert!(xmss_pk_from_sig::<P>(8, &sig, &[0; 16], &PK_SEED, 0, 0, H, &mut root).is_err());
         assert!(
-            xmss_pk_from_sig::<P>(u32::MAX, &sig, &[0; 16], &PK_SEED, 0, 0, &mut root).is_err()
+            xmss_pk_from_sig::<P>(u32::MAX, &sig, &[0; 16], &PK_SEED, 0, 0, H, &mut root).is_err()
         );
         assert_eq!(root, [9; 16]);
     }
