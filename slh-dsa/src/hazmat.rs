@@ -10,11 +10,16 @@
 //!   its hypertree's XMSS leaves are the same WOTS+ key pairs, so signing with
 //!   them here reuses keys that SLH-DSA signing also uses, and breaks the
 //!   SLH-DSA key.
+//! - Use one tree height per `SK.seed`, `PK.seed`, layer and tree. A shorter
+//!   tree is the leftmost subtree of a taller one with the same seeds and
+//!   addresses: their leaves are the same WOTS+ key pairs, and a signature
+//!   under the taller tree, cut to the shorter height, verifies under the
+//!   shorter tree's root.
 //!
 //! With the `zeroize` feature, the copies of `SK.seed` and `SK.prf` made here
 //! are cleared after use. A slice of the wrong length is a caller bug and
-//! panics, except for the signature passed to [`xmss_pk_from_sig`], which
-//! may come from anyone and is rejected with an error.
+//! panics, except for the inputs to [`xmss_pk_from_sig`], which may come from
+//! anyone and are rejected with an error.
 
 use hybrid_array::{Array, ArraySize};
 use typenum::Unsigned;
@@ -124,12 +129,12 @@ pub fn xmss_sign<P: ParameterSet>(
 ///
 /// # Errors
 ///
-/// If `sig` is not [`xmss_sig_len`] bytes or `idx` is not below `2^height`, leaving `root`
-/// unchanged.
+/// If `height` exceeds [`MAX_HEIGHT`], `sig` is not [`xmss_sig_len`] bytes, or `idx` is not
+/// below `2^height`, leaving `root` unchanged.
 ///
 /// # Panics
 ///
-/// If `msg`, `pk_seed` or `root` has the wrong length, or `height` exceeds [`MAX_HEIGHT`].
+/// If `msg`, `pk_seed` or `root` has the wrong length.
 #[allow(clippy::too_many_arguments)]
 pub fn xmss_pk_from_sig<P: ParameterSet>(
     idx: u32,
@@ -141,8 +146,8 @@ pub fn xmss_pk_from_sig<P: ParameterSet>(
     height: u32,
     root: &mut [u8],
 ) -> Result<(), Error> {
-    check_height(height);
-    if !leaf_in_range(idx, height) || sig.len() != xmss_sig_len::<P>(height) {
+    if height > MAX_HEIGHT || !leaf_in_range(idx, height) || sig.len() != xmss_sig_len::<P>(height)
+    {
         return Err(Error::new());
     }
     let (wots, auth) = sig.split_at(WotsSig::<P>::SIZE);
@@ -381,8 +386,21 @@ mod tests {
     }
 
     #[test]
+    fn verifying_at_a_height_above_the_maximum_is_an_error() {
+        let sig = [0; 35 * 16 + 33 * 16];
+        let mut root = [9; 16];
+        for height in [MAX_HEIGHT + 1, 64, u32::MAX] {
+            assert!(
+                xmss_pk_from_sig::<P>(0, &sig, &[0; 16], &PK_SEED, 0, 0, height, &mut root)
+                    .is_err()
+            );
+        }
+        assert_eq!(root, [9; 16]);
+    }
+
+    #[test]
     #[should_panic(expected = "XMSS tree height out of range")]
-    fn a_height_above_the_maximum_panics() {
+    fn signing_at_a_height_above_the_maximum_panics() {
         let mut sig = [0; 35 * 16 + 33 * 16];
         xmss_sign::<P>(&[0; 16], &SK_SEED, &PK_SEED, 0, 0, 33, 0, &mut sig);
     }

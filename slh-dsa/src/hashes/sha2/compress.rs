@@ -1,4 +1,4 @@
-//! The SHA-256 compression function, on the RISC Zero SHA-256 accelerator inside the zkVM.
+//! The SHA-256 compression function, on the RISC Zero SHA-256 accelerator inside its zkVM.
 
 /// A 64-byte SHA-256 message block.
 #[repr(C, align(4))]
@@ -6,7 +6,7 @@ pub(super) struct Block(pub(super) [u8; 64]);
 
 /// SHA-256 chaining value.
 ///
-/// Inside the zkVM each word holds the big-endian bytes of the FIPS 180-4 word, as the
+/// Inside the RISC Zero zkVM each word holds the big-endian bytes of the FIPS 180-4 word, as the
 /// accelerator reads and writes them; elsewhere it holds the word itself.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct State([u32; 8]);
@@ -23,7 +23,7 @@ const IV: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-#[cfg(target_os = "zkvm")]
+#[cfg(all(target_os = "zkvm", target_vendor = "risc0"))]
 impl State {
     pub(super) const IV: Self = {
         let mut words = IV;
@@ -37,7 +37,7 @@ impl State {
 
     pub(super) fn compress(&mut self, block: &Block) {
         let state = core::ptr::addr_of_mut!(self.0);
-        let block = block.0.as_ptr().cast::<[u32; 8]>();
+        let block = core::ptr::from_ref(block).cast::<[u32; 8]>();
         // SAFETY: `State` and `Block` are 4-byte aligned, `block` spans two 32-byte halves, and
         // the accelerator allows the input and output states to alias.
         unsafe {
@@ -54,7 +54,7 @@ impl State {
     }
 }
 
-#[cfg(not(target_os = "zkvm"))]
+#[cfg(not(all(target_os = "zkvm", target_vendor = "risc0")))]
 impl State {
     pub(super) const IV: Self = Self(IV);
 

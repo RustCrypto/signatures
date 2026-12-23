@@ -1104,8 +1104,7 @@ dependencies = [
 [[package]]
 name = "risc0-zkvm-platform"
 version = "2.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eb37a97ff7e8e4ee1b2a1c43ec143b4887759883c343507af9e4787a57914cd"
+source = "git+https://github.com/logos-blockchain/risc0?rev=b66f2ac0218b2fd51c80c483552062dbe27c5c9b#b66f2ac0218b2fd51c80c483552062dbe27c5c9b"
 dependencies = [
  "cfg-if",
  "num_enum",
