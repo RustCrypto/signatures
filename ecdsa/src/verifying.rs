@@ -529,3 +529,6 @@ where
         PublicKey::<C>::deserialize(deserializer).map(Into::into)
     }
 }
+
+#[cfg(feature = "alloc")]
+mod prepared;
