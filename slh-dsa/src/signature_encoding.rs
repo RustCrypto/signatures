@@ -6,7 +6,6 @@ use crate::{
         Sha2_128f, Sha2_128s, Sha2_192f, Sha2_192s, Sha2_256f, Sha2_256s, Shake128f, Shake192f,
         Shake192s, Shake256f, Shake256s,
     },
-    hypertree::HypertreeSig,
 };
 use ::signature::{Error, SignatureEncoding};
 use hybrid_array::{
@@ -24,58 +23,71 @@ use pkcs8::{
     spki::SignatureBitStringEncoding,
 };
 
+type Node<P> = Array<u8, <P as crate::hashes::HashSuite>::N>;
+
 #[derive(Debug, Clone)]
-/// A parsed SLH-DSA signature for a given parameter set
+/// An SLH-DSA signature for a given parameter set
 ///
 /// Note that this is a large stack-allocated value and may overflow the stack on
-/// small devices. The stack representation consumes `P::SigLen` bytes
+/// small devices. The stack representation consumes `P::SigLen` bytes.
+/// Use `<&Signature<P>>::try_from` to borrow the encoded bytes instead of copying them.
 ///
-/// There are no invariants maintained by this struct - every field is a hash value
+/// There are no invariants maintained by this struct - every byte is part of a hash value
+#[repr(transparent)]
 pub struct Signature<P: ParameterSet> {
-    pub(crate) randomizer: Array<u8, P::N>,
-    pub(crate) fors_sig: ForsSignature<P>,
-    pub(crate) ht_sig: HypertreeSig<P>,
+    bytes: Array<u8, P::SigLen>,
 }
 
 impl<P: ParameterSet> PartialEq for Signature<P> {
     fn eq(&self, other: &Self) -> bool {
-        self.randomizer == other.randomizer
-            && self.fors_sig == other.fors_sig
-            && self.ht_sig == other.ht_sig
+        self.bytes == other.bytes
     }
 }
 
 impl<P: ParameterSet> Eq for Signature<P> {}
 
 impl<P: ParameterSet> Signature<P> {
+    pub(crate) fn zeroed() -> Self {
+        Self {
+            bytes: Array::default(),
+        }
+    }
+
+    pub(crate) fn parts(&self) -> (&Node<P>, &[Node<P>], &[Node<P>]) {
+        let (nodes, _) = Array::slice_as_chunks(&self.bytes);
+        let (randomizer, rest) = nodes.split_first().expect("non-empty signature");
+        let (fors, ht) = rest.split_at(ForsSignature::<P>::NODES);
+        (randomizer, fors, ht)
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&mut Node<P>, &mut [Node<P>], &mut [Node<P>]) {
+        let (nodes, _) = Array::slice_as_chunks_mut(&mut self.bytes);
+        let (randomizer, rest) = nodes.split_first_mut().expect("non-empty signature");
+        let (fors, ht) = rest.split_at_mut(ForsSignature::<P>::NODES);
+        (randomizer, fors, ht)
+    }
+
     #[cfg(feature = "alloc")]
     /// Serialize the signature to a `Vec<u8>` of length `P::SigLen`.
     pub fn to_vec(&self) -> alloc::vec::Vec<u8> {
-        let mut bytes = alloc::vec::Vec::with_capacity(P::SigLen::USIZE);
-        bytes.extend_from_slice(&self.randomizer);
-        bytes.extend_from_slice(&self.fors_sig.to_vec());
-        bytes.extend_from_slice(&self.ht_sig.to_vec());
-        debug_assert_eq!(bytes.len(), P::SigLen::USIZE);
-        bytes
+        self.bytes.to_vec()
     }
 
     /// Serialize the signature to a new stack-allocated array
-    /// This clones the underlying fields
     pub fn to_bytes(&self) -> Array<u8, P::SigLen> {
-        let mut bytes = Array::<u8, P::SigLen>::default();
-        let r_size = P::N::USIZE;
-        let fors_size = ForsSignature::<P>::SIZE;
-        bytes[..r_size].copy_from_slice(&self.randomizer);
-        self.fors_sig
-            .write_to(&mut bytes[r_size..r_size + fors_size]);
-        self.ht_sig.write_to(&mut bytes[r_size + fors_size..]);
-        bytes
+        self.bytes.clone()
+    }
+}
+
+impl<P: ParameterSet> AsRef<[u8]> for Signature<P> {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
 impl<P: ParameterSet> core::hash::Hash for Signature<P> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.to_bytes().hash(state);
+        self.bytes.hash(state);
     }
 }
 
@@ -83,23 +95,24 @@ impl<P: ParameterSet> TryFrom<&[u8]> for Signature<P> {
     type Error = Error;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() != P::SigLen::USIZE {
-            return Err(Error::new()); // TODO: Real error
-        }
+        let bytes = Array::try_from(bytes).map_err(|_| Error::new())?; // TODO: Real error
+        Ok(Self { bytes })
+    }
+}
 
-        let (rand_bytes, rest) = bytes.split_at(P::N::USIZE);
-        #[allow(deprecated)]
-        let randomizer = Array::clone_from_slice(rand_bytes);
+impl<'a, P: ParameterSet> TryFrom<&'a [u8]> for &'a Signature<P> {
+    type Error = Error;
 
-        let (fors_bytes, ht_bytes) = rest.split_at(ForsSignature::<P>::SIZE);
-        let fors_sig = ForsSignature::try_from(fors_bytes).map_err(|()| Error::new())?;
-        let ht_sig = HypertreeSig::try_from(ht_bytes).map_err(|()| Error::new())?;
+    fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        let bytes = <&Array<u8, P::SigLen>>::try_from(bytes).map_err(|_| Error::new())?;
+        Ok(bytes.into())
+    }
+}
 
-        Ok(Signature {
-            randomizer,
-            fors_sig,
-            ht_sig,
-        })
+impl<'a, P: ParameterSet> From<&'a Array<u8, P::SigLen>> for &'a Signature<P> {
+    fn from(bytes: &'a Array<u8, P::SigLen>) -> Self {
+        // SAFETY: `Signature` is `repr(transparent)` over `Array<u8, P::SigLen>`
+        unsafe { &*core::ptr::from_ref(bytes).cast::<Signature<P>>() }
     }
 }
 
@@ -143,13 +156,15 @@ impl<P: ParameterSet> AssociatedAlgorithmIdentifier for Signature<P> {
 
 impl<P: ParameterSet> From<Signature<P>> for Array<u8, P::SigLen> {
     fn from(sig: Signature<P>) -> Array<u8, P::SigLen> {
-        sig.to_bytes()
+        sig.bytes
     }
 }
 
 impl<P: ParameterSet> From<&Array<u8, P::SigLen>> for Signature<P> {
     fn from(bytes: &Array<u8, P::SigLen>) -> Signature<P> {
-        Signature::try_from(bytes.as_slice()).unwrap()
+        Self {
+            bytes: bytes.clone(),
+        }
     }
 }
 
@@ -204,11 +219,11 @@ impl SignatureLen for Sha2_256f {
 #[cfg(test)]
 mod tests {
     use crate::{
-        ParameterSet, SigningKey, hashes::*, signature_encoding::Signature,
+        ParameterSet, SigningKey, VerifyingKey, hashes::*, signature_encoding::Signature,
         util::macros::test_parameter_sets,
     };
     use hybrid_array::Array;
-    use signature::{SignatureEncoding, Signer};
+    use signature::{SignatureEncoding, Signer, Verifier};
 
     fn test_serialize_deserialize<P: ParameterSet>() {
         let mut rng = rand::rng();
@@ -226,6 +241,27 @@ mod tests {
     }
 
     test_parameter_sets!(test_serialize_deserialize);
+
+    fn test_borrow_from_bytes<P: ParameterSet>() {
+        let mut rng = rand::rng();
+        let sk = SigningKey::<P>::new(&mut rng);
+        let msg = b"Hello, world!";
+        let sig = sk.try_sign(msg).unwrap();
+        let sig_bytes = sig.to_bytes();
+
+        let borrowed = <&Signature<P>>::try_from(sig_bytes.as_slice()).unwrap();
+        assert_eq!(borrowed, &sig);
+        assert_eq!(borrowed.as_ref().as_ptr(), sig_bytes.as_ptr(), "no copy");
+        let vk: &VerifyingKey<P> = sk.as_ref();
+        assert!(vk.verify(msg, borrowed).is_ok());
+
+        let from_array: &Signature<P> = (&sig_bytes).into();
+        assert_eq!(from_array, &sig);
+
+        assert!(<&Signature<P>>::try_from(&sig_bytes[1..]).is_err());
+    }
+
+    test_parameter_sets!(test_borrow_from_bytes);
 
     #[cfg(feature = "alloc")]
     fn test_serialize_deserialize_vec<P: ParameterSet>() {
