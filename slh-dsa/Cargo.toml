@@ -33,6 +33,9 @@ const-oid = { version = "0.10", features = ["db"], optional = true }
 pkcs8 = { version = "0.11", default-features = false, optional = true }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
+[target.'cfg(target_os = "zkvm")'.dependencies]
+risc0-zkvm-platform = { version = "2.2", default-features = false }
+
 [dev-dependencies]
 aes = "0.9.0-rc.2"
 criterion = "0.7"
