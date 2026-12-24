@@ -529,3 +529,8 @@ where
         PublicKey::<C>::deserialize(deserializer).map(Into::into)
     }
 }
+
+#[cfg(feature = "alloc")]
+mod prepared;
+#[cfg(feature = "alloc")]
+pub use prepared::VerificationTableSize;
