@@ -659,6 +659,7 @@ dependencies = [
  "ctutils",
  "subtle",
  "typenum",
+ "zerocopy",
  "zeroize",
 ]
 
@@ -725,15 +726,12 @@ name = "lms-signature"
 version = "0.1.0-rc.2"
 dependencies = [
  "digest",
- "getrandom 0.4.4",
- "hex",
- "hex-literal",
+ "hbss",
  "hybrid-array",
- "rand_core 0.10.1",
  "sha2",
+ "shake",
  "signature",
- "static_assertions",
- "typenum",
+ "zerocopy",
  "zeroize",
 ]
 
@@ -1310,12 +1308,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "static_assertions"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1562,6 +1554,20 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zmij"
