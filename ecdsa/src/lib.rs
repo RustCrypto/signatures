@@ -60,6 +60,8 @@ use zeroize::Zeroize;
 
 #[cfg(feature = "algorithm")]
 pub use crate::signing::SigningKey;
+#[cfg(all(feature = "algorithm", feature = "alloc"))]
+pub use crate::verifying::VerificationTableSize;
 #[cfg(feature = "algorithm")]
 pub use crate::verifying::VerifyingKey;
 

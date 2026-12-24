@@ -532,3 +532,5 @@ where
 
 #[cfg(feature = "alloc")]
 mod prepared;
+#[cfg(feature = "alloc")]
+pub use prepared::VerificationTableSize;

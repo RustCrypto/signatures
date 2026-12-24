@@ -12,16 +12,63 @@ use elliptic_curve::{
     group::{Curve, Group},
 };
 
-const TEETH: u32 = 8;
-// At most nine doublings, with one lookup per table per column.
-const MAX_COLUMNS: u32 = 9;
-const SIZE: usize = 1 << TEETH;
+/// Storage for the generator and public key tables of a prepared verifier.
+///
+/// Smaller tables use less heap space but require more work per signature.
+/// The fractions refer to the number of stored affine points.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum VerificationTableSize {
+    /// 3072 points on P-384 and 4096 on P-521.
+    Full,
+    /// 1536 points on P-384 and 2048 on P-521.
+    Half,
+    /// 768 points on P-384 and 1024 on P-521.
+    Quarter,
+    /// 384 points on P-384 and 512 on P-521.
+    #[default]
+    Eighth,
+    /// 192 points on P-384 and 256 on P-521.
+    Sixteenth,
+    /// 96 points on P-384 and 128 on P-521.
+    ThirtySecond,
+    /// 48 points on P-384 and 64 on P-521.
+    SixtyFourth,
+}
+
+impl VerificationTableSize {
+    fn layout(self, bits: u32) -> (u32, u32) {
+        // The full layout uses eight teeth and at most nine columns.
+        let mut teeth = 8;
+        let mut rows = bits.div_ceil(9 * teeth);
+        let halvings = match self {
+            Self::Full => 0,
+            Self::Half => 1,
+            Self::Quarter => 2,
+            Self::Eighth => 3,
+            Self::Sixteenth => 4,
+            Self::ThirtySecond => 5,
+            Self::SixtyFourth => 6,
+        };
+        // Each base stores rows * 2^teeth points. Prefer fewer rows
+        // to cover more bits per lookup. Keep two rows when possible to
+        // avoid a long chain of doublings.
+        for _ in 0..halvings {
+            if rows > 2 && rows & 1 == 0 {
+                rows >>= 1;
+            } else {
+                teeth -= 1;
+            }
+        }
+        (rows, teeth)
+    }
+}
 
 impl<C: EcdsaCurve + CurveArithmetic> VerifyingKey<C> {
     /// Precompute tables for repeated verification of public messages with this key.
     ///
     /// Trades setup time and heap space for fewer doublings per signature.
-    /// Stores 3072 affine points for P-384 and 4096 for P-521.
+    /// Uses [one-eighth tables](VerificationTableSize::Eighth). For other sizes,
+    /// see [`Self::prepare_with_size`].
     /// Table accesses depend on the message digest and signature.
     ///
     /// # Panics
@@ -31,22 +78,40 @@ impl<C: EcdsaCurve + CurveArithmetic> VerifyingKey<C> {
     where
         C: DigestAlgorithm,
     {
-        let rows = Scalar::<C>::NUM_BITS.div_ceil(MAX_COLUMNS * TEETH);
-        let columns = Scalar::<C>::NUM_BITS.div_ceil(rows * TEETH);
-        let points_per_base = usize::try_from(rows).expect("too many comb rows") * SIZE;
+        self.prepare_with_size(VerificationTableSize::default())
+    }
+
+    /// Prepare this key with the selected table size for repeated verification.
+    ///
+    /// Table accesses depend on the public message digest and signature.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the precomputed tables are too large for the target address space.
+    pub fn prepare_with_size(
+        &self,
+        size: VerificationTableSize,
+    ) -> impl Verifier<Signature<C>> + PrehashVerifier<Signature<C>> + use<C>
+    where
+        C: DigestAlgorithm,
+    {
+        let (rows, teeth) = size.layout(Scalar::<C>::NUM_BITS);
+        let columns = Scalar::<C>::NUM_BITS.div_ceil(rows * teeth);
+        let table_len = 1 << teeth;
+        let points_per_base = usize::try_from(rows).expect("too many comb rows") * table_len;
         let mut tables = vec![AffinePoint::<C>::default(); 2 * points_per_base];
         let bases = [
             ProjectivePoint::<C>::generator(),
             (*self.inner.as_affine()).into(),
         ];
-        let mut sums = vec![ProjectivePoint::<C>::identity(); SIZE];
+        let mut sums = vec![ProjectivePoint::<C>::identity(); table_len];
         for (mut point, half) in bases
             .into_iter()
             .zip(tables.chunks_exact_mut(points_per_base))
         {
-            for table in half.chunks_exact_mut(SIZE) {
+            for table in half.chunks_exact_mut(table_len) {
                 // Each tooth advances by 2^columns. Store all subset sums.
-                for tooth in 0..TEETH {
+                for tooth in 0..teeth {
                     let offset = 1 << tooth;
                     for i in 0..offset {
                         sums[offset + i] = sums[i] + point;
@@ -58,13 +123,18 @@ impl<C: EcdsaCurve + CurveArithmetic> VerifyingKey<C> {
                 ProjectivePoint::<C>::batch_normalize(&sums, table);
             }
         }
-        Prepared::<C> { tables, columns }
+        Prepared::<C> {
+            tables,
+            columns,
+            teeth,
+        }
     }
 }
 
 struct Prepared<C: CurveArithmetic> {
     tables: Vec<AffinePoint<C>>,
     columns: u32,
+    teeth: u32,
 }
 
 impl<C: EcdsaCurve + CurveArithmetic> PrehashVerifier<Signature<C>> for Prepared<C> {
@@ -79,9 +149,9 @@ impl<C: EcdsaCurve + CurveArithmetic> PrehashVerifier<Signature<C>> for Prepared
                     .zip(self.tables.chunks_exact(self.tables.len().div_ceil(2)))
                 {
                     let mut bit = col;
-                    for table in tables.chunks_exact(SIZE) {
+                    for table in tables.chunks_exact(1 << self.teeth) {
                         let mut index = 0;
-                        for tooth in 0..TEETH {
+                        for tooth in 0..self.teeth {
                             if bit < Scalar::<C>::NUM_BITS && scalar.bit_vartime(bit) {
                                 index |= 1 << tooth;
                             }
@@ -101,5 +171,36 @@ impl<C: EcdsaCurve + CurveArithmetic> PrehashVerifier<Signature<C>> for Prepared
 impl<C: CurveArithmetic + DigestAlgorithm> Verifier<Signature<C>> for Prepared<C> {
     fn verify(&self, msg: &[u8], signature: &Signature<C>) -> Result<()> {
         self.verify_prehash(&C::Digest::digest(msg), signature)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VerificationTableSize::{self, *};
+
+    #[test]
+    fn default_table_size() {
+        assert_eq!(VerificationTableSize::default(), Eighth);
+    }
+
+    #[test]
+    fn table_point_counts() {
+        for (bits, full_points) in [(384, 3072), (521, 4096)] {
+            for (shift, size) in [
+                Full,
+                Half,
+                Quarter,
+                Eighth,
+                Sixteenth,
+                ThirtySecond,
+                SixtyFourth,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (rows, teeth) = size.layout(bits);
+                assert_eq!(2 * rows * (1 << teeth), full_points >> shift);
+            }
+        }
     }
 }
