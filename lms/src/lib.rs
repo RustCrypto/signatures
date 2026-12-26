@@ -10,6 +10,7 @@
 pub mod error;
 pub mod lms;
 pub mod ots;
+mod sha256_192;
 
 // TODO: do we need to expose these?
 pub(crate) mod constants;

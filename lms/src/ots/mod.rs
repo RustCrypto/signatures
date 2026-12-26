@@ -9,7 +9,8 @@ pub mod signature;
 mod util;
 
 pub use modes::{
-    LmsOtsMode, LmsOtsSha256N32W1, LmsOtsSha256N32W2, LmsOtsSha256N32W4, LmsOtsSha256N32W8,
+    LmsOtsMode, LmsOtsSha256N24W1, LmsOtsSha256N24W2, LmsOtsSha256N24W4, LmsOtsSha256N24W8,
+    LmsOtsSha256N32W1, LmsOtsSha256N32W2, LmsOtsSha256N32W4, LmsOtsSha256N32W8,
 };
 pub use private::SigningKey;
 pub use public::VerifyingKey;
