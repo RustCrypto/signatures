@@ -13,6 +13,7 @@ use ::pkcs8::{
     spki::{AlgorithmIdentifier, AssociatedAlgorithmIdentifier, SignatureAlgorithmIdentifier},
 };
 use const_oid::db::fips204;
+use signature::Keypair;
 
 #[cfg(feature = "alloc")]
 use pkcs8::{
@@ -111,7 +112,17 @@ where
             .map_err(|_| KeyError::Invalid)?;
         reader.finish()?;
 
-        Ok(SigningKey::from_seed(&seed))
+        let signing_key = SigningKey::from_seed(&seed);
+
+        if let Some(public_key) = private_key_info.public_key {
+            let public_key_bytes = public_key.as_bytes().ok_or(KeyError::Invalid)?;
+            let derived = signing_key.verifying_key().encode();
+            if public_key_bytes != derived.as_slice() {
+                return Err(KeyError::Invalid.into());
+            }
+        }
+
+        Ok(signing_key)
     }
 }
 
