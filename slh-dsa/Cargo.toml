@@ -33,6 +33,9 @@ const-oid = { version = "0.10", features = ["db"], optional = true }
 pkcs8 = { version = "0.11", default-features = false, optional = true }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
+[target.'cfg(all(target_os = "zkvm", target_vendor = "risc0"))'.dependencies]
+risc0-zkvm-platform = { git = "https://github.com/logos-blockchain/risc0", rev = "b66f2ac0218b2fd51c80c483552062dbe27c5c9b", default-features = false }
+
 [dev-dependencies]
 aes = "0.9.0-rc.2"
 criterion = "0.7"
@@ -59,4 +62,5 @@ harness = false
 default = ["alloc", "pkcs8"]
 alloc = ["pkcs8?/alloc"]
 pkcs8 = ["dep:const-oid", "dep:pkcs8"]
+hazmat = []
 zeroize = ["dep:zeroize", "hybrid-array/zeroize"]

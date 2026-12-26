@@ -1,8 +1,11 @@
 // TODO(tarcieri): fix `hybrid-array` deprecation warnings
 #![allow(deprecated)]
 
+mod compress;
+
 use core::fmt::Debug;
 
+use self::compress::{Block, Hasher, State};
 use crate::hashes::HashSuite;
 use crate::{
     ParameterSet, address::Address, fors::ForsParams, hypertree::HypertreeParams, wots::WotsParams,
@@ -37,18 +40,6 @@ fn mgf1<H: Digest, L: ArraySize>(seed: &[u8]) -> Array<u8, L> {
     result
 }
 
-/// SHA-256 initial hash value (FIPS 180-4, section 5.3.3).
-const SHA256_IV: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
-
 /// Size of the compressed address `ADRSc`.
 const ADRSC_LEN: usize = 22;
 
@@ -63,31 +54,27 @@ const ADRSC_LEN: usize = 22;
 #[inline(always)]
 #[allow(clippy::inline_always)]
 fn sha256_second_block<N: ArraySize>(
-    midstate: &[u32; 8],
+    midstate: &State,
     adrs: &impl Address,
     parts: &[&[u8]],
 ) -> Array<u8, N> {
-    let mut block = [0u8; 64];
-    block[..ADRSC_LEN].copy_from_slice(&adrs.compressed());
+    let mut block = Block([0u8; 64]);
+    let block_bytes = &mut block.0;
+    block_bytes[..ADRSC_LEN].copy_from_slice(&adrs.compressed());
     let mut len = ADRSC_LEN;
     for part in parts {
-        block[len..len + part.len()].copy_from_slice(part);
+        block_bytes[len..len + part.len()].copy_from_slice(part);
         len += part.len();
     }
     assert!(len <= 55, "input does not fit in a single SHA-256 block");
-    block[len] = 0x80;
+    block_bytes[len] = 0x80;
     // Total message length in bits: the 64-byte cached block plus this block's data.
     let bit_len = u64::try_from((64 + len) * 8).expect("length fits in u64");
-    block[56..].copy_from_slice(&bit_len.to_be_bytes());
+    block_bytes[56..].copy_from_slice(&bit_len.to_be_bytes());
 
     let mut state = *midstate;
-    sha2::block_api::compress256(&mut state, &[block]);
-
-    let mut out = Array::<u8, N>::default();
-    for (chunk, word) in out.chunks_mut(4).zip(state.iter()) {
-        chunk.copy_from_slice(&word.to_be_bytes()[..chunk.len()]);
-    }
-    out
+    state.compress(&block);
+    Array::clone_from_slice(&state.to_bytes()[..N::USIZE])
 }
 
 /// Implementation of the component hash functions using SHA2 at Security Category 1
@@ -97,11 +84,8 @@ fn sha256_second_block<N: ArraySize>(
 pub struct Sha2L1<N, M> {
     _n: core::marker::PhantomData<N>,
     _m: core::marker::PhantomData<M>,
-    /// Buffered hasher over `PK.seed || toByte(0, 64 - n)`, used for the multi-block `T_l`.
-    cached_hasher: Sha256,
-    /// SHA-256 chaining value after compressing `PK.seed || toByte(0, 64 - n)`, used for
-    /// the single-block `F`, `H` and `PRF`.
-    midstate: [u32; 8],
+    /// SHA-256 chaining value after compressing `PK.seed || toByte(0, 64 - n)`.
+    midstate: State,
 }
 
 impl<N: ArraySize, M: ArraySize> HashSuite for Sha2L1<N, M>
@@ -120,19 +104,14 @@ where
 
     fn new_from_pk_seed(pk_seed: &PkSeed<Self::N>) -> Self {
         // Pad with zeroes, according to section 11.2.1 of FIPS-205.
-        let mut first_block = [0u8; 64];
-        first_block[..N::USIZE].copy_from_slice(pk_seed.as_ref());
-        let mut midstate = SHA256_IV;
-        sha2::block_api::compress256(&mut midstate, &[first_block]);
+        let mut first_block = Block([0u8; 64]);
+        first_block.0[..N::USIZE].copy_from_slice(pk_seed.as_ref());
+        let mut midstate = State::IV;
+        midstate.compress(&first_block);
 
         Self {
             _n: core::marker::PhantomData,
             _m: core::marker::PhantomData,
-            cached_hasher: Sha256::new_with_prefix(pk_seed.as_ref()).chain_update(Array::<
-                u8,
-                Diff<U64, N>,
-            >::default(
-            )),
             midstate,
         }
     }
@@ -180,10 +159,10 @@ where
         adrs: &impl Address,
         m: &Array<Array<u8, Self::N>, L>,
     ) -> Array<u8, Self::N> {
-        let mut hasher = self.cached_hasher.clone().chain_update(adrs.compressed());
+        let mut hasher = Hasher::from_midstate(self.midstate);
+        hasher.update(&adrs.compressed());
         m.iter().for_each(|x| hasher.update(x.as_slice()));
-        let hash = hasher.finalize();
-        Array::clone_from_slice(&hash[..Self::N::USIZE])
+        Array::clone_from_slice(&hasher.finalize()[..Self::N::USIZE])
     }
 
     fn h(
