@@ -79,26 +79,34 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
     /// Absorbs `seed || nonce` into the state of each lane. A lane without an entry absorbs a
     /// zero nonce.
     ///
-    /// `seed` must be shorter than `RATE - 2` bytes.
+    /// # Panics
+    /// If `seed` is not shorter than `RATE - 2` bytes.
     fn new(seed: &[u8], batch: &Batch<'_, B>) -> Self {
         const { assert!(RATE <= 200 && RATE.is_multiple_of(8)) };
+        assert!(seed.len() + 2 < RATE);
 
-        let states = Array::from_fn(|lane| {
-            let mut block = [0u8; 200];
-            let nonce = batch[lane].as_ref().map_or([0; 2], |(_, nonce)| *nonce);
-            let message = seed.iter().chain(&nonce).chain(&[0x1f]);
-            for (byte, input) in block[..RATE].iter_mut().zip(message) {
-                *byte = *input;
-            }
-            block[RATE - 1] ^= 0x80;
-
-            let state = core::array::from_fn(|i| {
-                u64::from_le_bytes(core::array::from_fn(|j| block[8 * i + j]))
-            });
-            #[cfg(feature = "zeroize")]
-            block[..].zeroize();
-            state
+        // The instances differ only in the nonce, which follows the seed.
+        let mut block = [0u8; 200];
+        block[..seed.len()].copy_from_slice(seed);
+        block[seed.len() + 2] = 0x1f;
+        block[RATE - 1] ^= 0x80;
+        #[cfg_attr(not(feature = "zeroize"), allow(unused_mut))]
+        let mut shared: [u64; 25] = core::array::from_fn(|i| {
+            u64::from_le_bytes(core::array::from_fn(|j| block[8 * i + j]))
         });
+        #[cfg(feature = "zeroize")]
+        block[..].zeroize();
+
+        let mut states: ParState1600<B> = Array::from_fn(|_| [0; 25]);
+        for (state, entry) in states.iter_mut().zip(batch) {
+            *state = shared;
+            let nonce = entry.as_ref().map_or([0; 2], |(_, nonce)| *nonce);
+            for (i, byte) in (seed.len()..).zip(nonce) {
+                state[i >> 3] ^= u64::from(byte) << ((i & 7) << 3);
+            }
+        }
+        #[cfg(feature = "zeroize")]
+        shared[..].zeroize();
 
         Self {
             states,

@@ -2,7 +2,7 @@
 
 use crate::{
     B32, B64, EncodedVerifyingKey, MlDsaParams, MuBuilder, Signature,
-    algebra::{NttMatrix, NttVector, Vector, shift_left_13},
+    algebra::{BaseField, NttMatrix, NttVector, Vector, shift_left_13},
     crypto::H,
     ntt::Ntt,
     param::ParameterSet,
@@ -10,7 +10,7 @@ use crate::{
     sampling::{expand_a, sample_in_ball},
 };
 use common::{Key, KeyExport, KeyInit, KeySizeUser};
-use module_lattice::MaybeBox;
+use module_lattice::{MaybeBox, ntt::NttField};
 use shake::Shake256;
 use signature::{DigestVerifier, Error, MultipartVerifier};
 
@@ -43,9 +43,12 @@ struct PrecomputedValues<P: ParameterSet> {
 
 impl<P: MlDsaParams> PrecomputedValues<P> {
     fn new(t1: &Vector<P::K>, tr: B64, A_hat: NttMatrix<P::K, P::L>) -> Self {
-        let mut t1_2d = t1.clone();
-        shift_left_13(&mut t1_2d);
-        let t1_2d_hat = t1_2d.ntt();
+        let mut t1_2d_hat = NttVector::default();
+        for (t1, t1_2d_hat) in t1.0.iter().zip(t1_2d_hat.0.iter_mut()) {
+            let mut t1_2d = t1.clone();
+            shift_left_13(&mut t1_2d);
+            BaseField::forward_into(&t1_2d, t1_2d_hat);
+        }
 
         Self {
             A_hat,

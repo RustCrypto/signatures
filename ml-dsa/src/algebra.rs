@@ -333,11 +333,9 @@ pub(crate) fn sub_from(c: u32, a: &mut Polynomial) {
 }
 
 /// Replaces `a` with `2^13 a` per coefficient, for coefficients below `2^10`.
-pub(crate) fn shift_left_13<K: ArraySize>(a: &mut Vector<K>) {
+pub(crate) fn shift_left_13(a: &mut Polynomial) {
     for a in a.0.iter_mut() {
-        for a in a.0.iter_mut() {
-            *a = Elem::new(a.0 << 13);
-        }
+        *a = Elem::new(a.0 << 13);
     }
 }
 
@@ -904,7 +902,7 @@ pub(crate) mod test {
         let v = Vector::<U1>::new(Array::from([a]));
         assert!(v.0.iter().flat_map(|p| p.0.iter()).any(|x| x.0 == 1023));
         let mut shifted = v.clone();
-        shift_left_13(&mut shifted);
+        shifted.0.iter_mut().for_each(shift_left_13);
         assert_eq!(shifted, Elem::new(1 << 13) * &v);
     }
 }
