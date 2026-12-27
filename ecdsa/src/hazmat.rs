@@ -139,6 +139,16 @@ pub fn verify_prehashed<C>(q: &ProjectivePoint<C>, z: &[u8], signature: &Signatu
 where
     C: EcdsaCurve + CurveArithmetic,
 {
+    verify_with::<C>(z, signature, |u1, u2| {
+        ProjectivePoint::<C>::mul_by_generator_and_mul_add_vartime(&u1, &u2, q)
+    })
+}
+
+pub(crate) fn verify_with<C: EcdsaCurve + CurveArithmetic>(
+    z: &[u8],
+    signature: &Signature<C>,
+    lincomb: impl FnOnce(Scalar<C>, Scalar<C>) -> ProjectivePoint<C>,
+) -> Result<()> {
     let (r, s) = signature.split_scalars();
 
     if C::NORMALIZE_S && s.is_high().into() {
@@ -149,9 +159,7 @@ where
     let s_inv = *s.invert_vartime();
     let u1 = z * s_inv;
     let u2 = *r * s_inv;
-    let x = ProjectivePoint::<C>::mul_by_generator_and_mul_add_vartime(&u1, &u2, q)
-        .to_affine()
-        .x();
+    let x = lincomb(u1, u2).to_affine().x();
 
     if *r == bytes2scalar::<C>(&x) {
         Ok(())
