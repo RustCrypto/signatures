@@ -254,6 +254,25 @@ pub(crate) fn norm_reaches<K: ArraySize>(v: &Vector<K>, bound: u32) -> bool {
     reached >> 31 == 1
 }
 
+/// Vectorizable infinity-norm check for public values (such as `Signature::decode`).
+///
+/// Leaves the constant-time signer path (`norm_reaches`) untouched.
+#[inline]
+pub(crate) fn norm_reaches_public<K: ArraySize>(v: &Vector<K>, bound: u32) -> bool {
+    let upper = BaseField::Q - bound + 1;
+    let bound_m1 = bound - 1;
+    for p in v.0.iter() {
+        let mut reached = 0u32;
+        for x in p.0.iter() {
+            reached |= bound_m1.wrapping_sub(x.0) & x.0.wrapping_sub(upper);
+        }
+        if reached >> 31 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Computes Algorithm 35 `Power2Round` per coefficient, as `(r1, r0)` with `r0` canonical.
 #[inline(never)]
 fn power2round_array(x: &[Elem; 256]) -> ([u32; 256], [u32; 256]) {
