@@ -102,7 +102,7 @@ where
 
         // 2: θ ← belt-hash(OID(h) ‖ ⟨d⟩ ‖ t)
         let mut hasher = BeltHash::new();
-        hasher.update([0x06, (M::OID.len() - 1) as u8]);
+        hasher.update([0x06, M::OID.as_bytes().len() as u8]);
         hasher.update(M::OID);
         hasher.update(x);
         hasher.update(data);
@@ -234,7 +234,15 @@ mod tests {
     use belt_block::BeltBlock;
     use belt_hash::BeltHash;
     use bigint::{U256, U384, U512};
+    use digest::const_oid::ObjectIdentifier;
     use hex_literal::hex;
+
+    /// Hash whose OID has an arc (840) that takes more than one byte to encode.
+    struct Sha256Oid;
+
+    impl AssociatedOid for Sha256Oid {
+        const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+    }
 
     macro_rules! gek_tests {
         ($($name:ident: $uint:ty, $oid:ty, $d:expr, $q:expr, $h:expr, $expected:expr;)+) => {
@@ -291,5 +299,12 @@ mod tests {
             hex!("FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF 27AAEE8F 8837F39C 962A7D21 D84B63FE D5E9B891 8DB5AB9D 91E1F014 4D7A028D"),
             hex!("07ABBF85 80E7E5A3 21E9B940 F667AE20 9E2952CE F557978A E743DB08 6BAB4885 B708233C 3F5541DF 8AAFC361 1482FDE4 98E58B33 79A6622D AC2664C9 C118A162"),
             hex!("47F9F579 98B359FE 1EF1E693 D5ADF97E 208314C0 ED013235 101E6EDA 7675BABD 125F4D99 93B4A810 9B4A9832 21DF6A42 E7CCA9F4 15A45810 84B1F203 5FD80376");
+
+        // Not from the standard: `bign_gek_1` inputs with the SHA-256 OID.
+        multi_byte_oid_arc: U256, Sha256Oid,
+            hex!("1F66B5B8 4B733967 4533F032 9C74F218 34281FED 0732429E 0C79235F C273E269"),
+            hex!("FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF C95E2EAB 40309C49 56129C2E F129D6CC"),
+            hex!("ABEF9725 D4C5A835 97A367D1 4494CC25 42F20F65 9DDFECC9 61A3EC55 0CBA8C75"),
+            hex!("D408DD3E 5EF70382 7F02DAD8 93DF4062 52008ACD 5D6EE9D2 053BE4DB DEF96C1B");
     }
 }
