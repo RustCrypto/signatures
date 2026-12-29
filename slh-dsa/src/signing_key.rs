@@ -213,16 +213,15 @@ impl<P: ParameterSet> SigningKey<P> {
         let digest = P::h_msg(&randomizer, pk_seed, &self.verifying_key.pk_root, msg);
         let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
         let adrs = ForsTree::new(idx_tree, idx_leaf);
-        let fors_sig = ht.fors_sign(md, sk_seed, &adrs);
 
-        let fors_pk = ht.fors_pk_from_sig(&fors_sig, md, &adrs);
-        let ht_sig = ht.ht_sign(&fors_pk, sk_seed, idx_tree, idx_leaf);
+        let mut sig = Signature::<P>::zeroed();
+        let (r, fors_sig, ht_sig) = sig.parts_mut();
+        *r = randomizer;
+        ht.fors_sign_into(md, sk_seed, &adrs, fors_sig);
 
-        Signature {
-            randomizer,
-            fors_sig,
-            ht_sig,
-        }
+        let fors_pk = ht.fors_pk_from_nodes(fors_sig, md, &adrs);
+        ht.ht_sign_into(&fors_pk, sk_seed, idx_tree, idx_leaf, ht_sig);
+        sig
     }
 
     /// Implements [slh-sign] as defined in FIPS-205, using a context string.
