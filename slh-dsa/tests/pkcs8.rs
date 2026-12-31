@@ -2,9 +2,9 @@
 
 use hex_literal::hex;
 use pkcs8::{
-    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding,
+    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, KeyError, LineEnding,
     PrivateKeyInfoRef,
-    der::{AnyRef, Encode},
+    der::{AnyRef, Encode, asn1::BitStringRef},
     spki::{self, SubjectPublicKeyInfoRef},
 };
 use slh_dsa::{Sha2_128s, SigningKey, VerifyingKey};
@@ -69,4 +69,31 @@ fn algorithm_identifier_parameters_rejected() {
         VerifyingKey::<Sha2_128s>::from_public_key_der(&der).err(),
         Some(spki::Error::KeyMalformed)
     );
+}
+
+#[test]
+fn pkcs8_v2_public_key_verification() {
+    let signing = SigningKey::<Sha2_128s>::try_from(&hex!("A2263BCA45860836523160049523D621677FAD90D51EB6067A327E0D1E64A5012B8109EC777CAA4E1F024CCFCF9497D99180509280F4256AF2B07AF80289B494")[..]).unwrap();
+    let public_key = signing.as_ref().to_bytes();
+    let sk_der = signing.to_pkcs8_der().unwrap();
+
+    let decode = |unused_bits, public_key: &[u8]| {
+        let mut private_key_info = PrivateKeyInfoRef::try_from(sk_der.as_bytes()).unwrap();
+        private_key_info.public_key = Some(BitStringRef::new(unused_bits, public_key).unwrap());
+        SigningKey::<Sha2_128s>::from_pkcs8_der(&private_key_info.to_der().unwrap())
+    };
+    let invalid = pkcs8::Error::KeyMalformed(KeyError::Invalid);
+
+    assert_eq!(decode(0, &public_key).unwrap(), signing);
+
+    // Truncated
+    assert_eq!(decode(0, &public_key[..31]).unwrap_err(), invalid);
+
+    // Another key of the right length
+    let mut other = public_key;
+    other[0] ^= 1;
+    assert_eq!(decode(0, &other).unwrap_err(), invalid);
+
+    // Unused bits (the last byte of the key is even, so this is a valid `BIT STRING`)
+    assert_eq!(decode(1, &public_key).unwrap_err(), invalid);
 }

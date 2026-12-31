@@ -357,8 +357,17 @@ where
             return Err(pkcs8::Error::ParametersMalformed);
         }
 
-        Self::try_from(private_key_info.private_key.as_bytes())
-            .map_err(|_| pkcs8::KeyError::Invalid.into())
+        let signing_key = Self::try_from(private_key_info.private_key.as_bytes())
+            .map_err(|_| pkcs8::KeyError::Invalid)?;
+
+        if let Some(public_key) = private_key_info.public_key {
+            let public_key_bytes = public_key.as_bytes().ok_or(pkcs8::KeyError::Invalid)?;
+            if public_key_bytes != signing_key.verifying_key.to_bytes().as_slice() {
+                return Err(pkcs8::KeyError::Invalid.into());
+            }
+        }
+
+        Ok(signing_key)
     }
 }
 
