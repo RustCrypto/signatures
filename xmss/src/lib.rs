@@ -230,6 +230,20 @@ mod tests {
     }
 
     #[test]
+    fn test_xmssmt_key_roundtrip_with_colliding_raw_oid() {
+        let seed: Vec<u8> = (0u8..96).collect();
+        let mut kp = KeyPair::<XmssMtSha2_20_2_256>::from_seed(&seed).unwrap();
+
+        let parsed_sk = SigningKey::<XmssMtSha2_20_2_256>::try_from(kp.signing_key().as_ref())
+            .expect("XMSSMT signing key should re-import");
+        assert_eq!(&parsed_sk, kp.signing_key());
+
+        let parsed_vk = VerifyingKey::<XmssMtSha2_20_2_256>::try_from(kp.verifying_key().as_ref())
+            .expect("XMSSMT verifying key should re-import");
+        assert_eq!(&parsed_vk, kp.verifying_key());
+    }
+
+    #[test]
     fn test_verifying_key_from_signing_key() {
         let kp = KeyPair::<XmssSha2_10_256>::generate(&mut rand::rng()).unwrap();
 

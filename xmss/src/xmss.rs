@@ -9,8 +9,9 @@ use crate::xmss_commons;
 use crate::xmss_core;
 
 /// Parses the OID and initializes params from the first bytes of a key.
-/// Tries XMSS OIDs first, then falls back to XMSSMT.
-fn parse_oid_and_params(bytes: &[u8]) -> XmssResult<(XmssOid, XmssParams)> {
+/// XMSS and XMSSMT raw OIDs use separate registries with overlapping values, so
+/// the parameter type selects the registry.
+fn parse_oid_and_params<P: XmssParameter>(bytes: &[u8]) -> XmssResult<(XmssOid, XmssParams)> {
     if bytes.len() < XMSS_OID_LEN {
         return Err(Error::InvalidOid(0));
     }
@@ -18,7 +19,12 @@ fn parse_oid_and_params(bytes: &[u8]) -> XmssResult<(XmssOid, XmssParams)> {
     for i in 0..XMSS_OID_LEN {
         raw_oid |= (bytes[XMSS_OID_LEN - i - 1] as u32) << (i * 8);
     }
-    let oid = XmssOid::try_from(raw_oid).or_else(|_| XmssOid::from_xmssmt_raw_oid(raw_oid))?;
+    let expected_oid = P::oid();
+    let oid = if expected_oid.is_xmss() {
+        XmssOid::try_from(raw_oid)?
+    } else {
+        XmssOid::from_xmssmt_raw_oid(raw_oid)?
+    };
     let mut params = XmssParams::default();
     oid.initialize(&mut params)?;
     Ok((oid, params))
@@ -67,7 +73,7 @@ impl<P: XmssParameter> TryFrom<&[u8]> for SigningKey<P> {
     type Error = Error;
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        let (oid, params) = parse_oid_and_params(value)?;
+        let (oid, params) = parse_oid_and_params::<P>(value)?;
         let expected_oid = P::oid();
         if oid != expected_oid {
             return Err(Error::InvalidOid(oid.raw_oid()));
@@ -220,7 +226,7 @@ impl<P: XmssParameter> TryFrom<&[u8]> for VerifyingKey<P> {
     type Error = Error;
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        let (oid, params) = parse_oid_and_params(value)?;
+        let (oid, params) = parse_oid_and_params::<P>(value)?;
         let expected_oid = P::oid();
         if oid != expected_oid {
             return Err(Error::InvalidOid(oid.raw_oid()));
