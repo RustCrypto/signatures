@@ -13,31 +13,25 @@ repository = "https://github.com/RustCrypto/signatures"
 readme = "README.md"
 categories = ["cryptography"]
 keywords = ["xmss", "signature", "crypto", "cryptography", "rfc8391"]
-rust-version = "1.89"
+rust-version = "1.85"
 
 [features]
-default = []
-serde = ["dep:serdect"]
-pkcs8 = ["dep:pkcs8", "dep:spki", "dep:der", "dep:const-oid"]
+spki = ["hbss/spki"]
+alloc = ["hbss/alloc"]
+rand_core = ["dep:common", "signature/rand_core"]
 
 [dependencies]
-const-oid = { version = "0.10", optional = true }
-der = { version = "0.8", optional = true, default-features = false, features = ["alloc"] }
-digest = "0.11"
-hybrid-array = { version = "0.4", features = ["zeroize"] }
-pkcs8 = { version = "0.11", optional = true, default-features = false, features = ["alloc"] }
-rand = "0.10"
-sha2 = "0.11"
+common = { package = "crypto-common", version = "0.2", features = ["rand_core"], optional = true }
+hbss = { path = "../hbss" }
+hybrid-array = { version = "0.4", features = ["zerocopy"] }
+sha2 = { version = "0.11", features = ["oid"] }
 shake = "0.1"
-serdect = { version = "0.4", features = ["alloc"], optional = true }
 signature = "3"
-spki = { version = "0.8", optional = true, default-features = false, features = ["alloc"] }
-subtle = "2.6"
-thiserror = "2"
-zeroize = "1"
+zerocopy = { version = "0.8.63", features = ["derive"] }
+zeroize = { version = "1", features = ["zeroize_derive"] }
 
 [dev-dependencies]
-serde_json = "1"
+const-hex = { version = "1", default-features = false }
 
 [lints.rust]
 missing_docs = "deny"
